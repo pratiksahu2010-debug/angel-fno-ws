@@ -65,11 +65,17 @@ class Service:
         """bars = [(start, (o, h, l, c, volume))] in paise."""
         items = [(s, (o / 100, h / 100, low / 100, c / 100, v)) for s, (o, h, low, c, v) in bars]
         newest = max(s for s, _ in items)
+        prior_trade = self.strategy.trades.get(token)
+        prior_stop = prior_trade.stop if prior_trade else None
         result = self.strategy.add(token, items, self.clock.now(), self.eligible(token, newest))
         if isinstance(result, Signal):
             self.candidates.append(result)
         elif result:
             self.send_exit(result)
+        else:
+            active = self.strategy.trades.get(token)
+            if active and prior_stop is not None and active.stop != prior_stop:
+                self.ledger.update_stop(token, active.side, active.stop)
 
     def on_candles(self, candles):
         for c in candles:
