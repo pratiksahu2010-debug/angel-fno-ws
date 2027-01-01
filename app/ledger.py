@@ -54,7 +54,7 @@ class SignalLedger:
         CREATE TABLE IF NOT EXISTS health_events(id INTEGER PRIMARY KEY AUTOINCREMENT,
           occurred_at TEXT NOT NULL,component TEXT NOT NULL,event TEXT NOT NULL,detail TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS trade_history(signal_key TEXT PRIMARY KEY,symbol TEXT NOT NULL,token TEXT NOT NULL,
-          side TEXT NOT NULL,entry DOUBLE PRECISION NOT NULL,initial_stop DOUBLE PRECISION NOT NULL,
+          side TEXT NOT NULL,entry DOUBLE PRECISION NOT NULL,stop_at_exit DOUBLE PRECISION NOT NULL,
           opened_at TEXT NOT NULL,closed_at TEXT NOT NULL,exit_price DOUBLE PRECISION NOT NULL,
           reason TEXT NOT NULL,points DOUBLE PRECISION NOT NULL,holding_minutes INTEGER NOT NULL);
         """)
