@@ -72,3 +72,14 @@ no profit after 60 min, or 15:15. Prices are **futures** prices; choose the opti
 
 ## Test
 `pip install -r requirements-dev.txt && ruff check . && pytest -q`
+
+
+P4 market-regime filter uses the last 6 finalized 5-minute closes. It calculates directional
+efficiency (net close movement divided by total absolute close movement) and EMA9/EMA21
+separation normalized by ATR. It rejects only clearly sideways conditions where BOTH
+efficiency is below 0.20 and EMA separation is below 0.15 ATR. Mixed conditions are allowed;
+a trending classification is informational and requires efficiency >= 0.35 and EMA separation
+>= 0.20 ATR. P4 does not replace the existing ADX/setup direction checks. Telegram entry
+alerts show the regime measurements. Configure with `REGIME_LOOKBACK_BARS`,
+`REGIME_SIDEWAYS_EFFICIENCY_MAX`, `REGIME_SIDEWAYS_EMA_GAP_ATR_MAX`,
+`REGIME_TRENDING_EFFICIENCY_MIN`, and `REGIME_TRENDING_EMA_GAP_ATR_MIN`.
