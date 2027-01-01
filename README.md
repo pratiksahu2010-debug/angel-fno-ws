@@ -43,7 +43,7 @@ primary dispatch rank; volume score breaks ADX ties. Missing/invalid baseline vo
 closed rather than being treated as zero. Configure with `VOLUME_LOOKBACK_BARS`,
 `VOLUME_MIN_RELATIVE`, `VOLUME_GOOD_RELATIVE`, `VOLUME_STRONG_RELATIVE`, and
 `VOLUME_VERY_HIGH_RELATIVE`.
-Entries 09:30-14:45, max 5 per candle (highest ADX first).
+Entries 09:30-14:45, max 5 per candle. After each finalized 5-minute candle closes, the bot collects eligible candidates for a fixed 2-second window, then ranks candidates from that exact candle by P5 quality score (ADX and P3 volume score break ties). Candidates arriving at or after that candle's close + 2 seconds expire; different candle identities are never mixed. This only improves selection within the alert cap and does not change signal qualification or guarantee better trades.
 
 Exit: hybrid ATR/swing stop (checked on every tick), trailing 2 ATR, close across EMA21, EMA or DI cross back,
 no profit after 60 min, or 15:15. Prices are **futures** prices; choose the option strike yourself.
@@ -91,3 +91,6 @@ a setup or changes P1-P4 entry/exit eligibility. Maximum component weights: tren
 2.5, entry candle quality 2.0, relative volume 1.5, market regime 1.5, EMA9 entry extension
 1.0, and stop distance 1.5. ADX and P3 volume score break equal-score ties. Telegram shows
 the score out of 10. The score is a ranking heuristic, not a probability of profit.
+
+
+P6 dispatch batching uses a fixed 2-second collection window anchored to each finalized candle close. Candidates are grouped by the exact 5-minute candle start, ranked only within that group, and dispatched once the window ends. A candidate arriving at or after its candle deadline is counted as stale and discarded; it cannot reopen a batch or be mixed into a later candle. The existing per-candle alert cap, active-trade guard, and ledger deduplication remain in force.
