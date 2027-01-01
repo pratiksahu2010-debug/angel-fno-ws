@@ -24,7 +24,7 @@ class SignalLedger:
             if urlparse(database_url).scheme not in ("postgres", "postgresql"):
                 raise ValueError("DATABASE_URL must be a PostgreSQL connection URL")
             self.pool = ConnectionPool(conninfo=database_url, min_size=1, max_size=3,
-                                       timeout=8, max_waiting=10, open=True,
+                                       timeout=8, max_waiting=128, open=True,
                                        kwargs={"autocommit": True, "connect_timeout": 8, "row_factory": __import__("psycopg").rows.dict_row,
                                                "application_name": "angel-fno-ws"})
             self._init_postgres()
