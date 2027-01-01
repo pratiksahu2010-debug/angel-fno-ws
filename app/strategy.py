@@ -109,12 +109,12 @@ def entry_candle_quality(s: Snap | None, side: str, cfg) -> str | None:
 
     thresholds = (
         cfg.entry_min_body_ratio,
-        cfg.entry_max_opposing_wick_ratio,
+        cfg.entry_max_opposing_wick_to_body,
         cfg.entry_close_position,
     )
     if (not all(isfinite(float(value)) for value in thresholds)
             or not 0 < cfg.entry_min_body_ratio <= 1
-            or not 0 <= cfg.entry_max_opposing_wick_ratio <= 1
+            or not 0 < cfg.entry_max_opposing_wick_to_body <= 2
             or not 0.5 < cfg.entry_close_position <= 1):
         return "invalid_quality_config"
 
@@ -125,7 +125,7 @@ def entry_candle_quality(s: Snap | None, side: str, cfg) -> str | None:
     if side == "CALL":
         if c <= o:
             return "wrong_direction"
-        opposing_wick_ratio = (h - c) / candle_range
+        opposing_wick_ratio = (h - c) / abs(c - o)
         close_position = (c - low) / candle_range
         if opposing_wick_ratio > cfg.entry_max_opposing_wick_ratio:
             return "opposing_wick"
@@ -134,7 +134,7 @@ def entry_candle_quality(s: Snap | None, side: str, cfg) -> str | None:
     else:
         if c >= o:
             return "wrong_direction"
-        opposing_wick_ratio = (c - low) / candle_range
+        opposing_wick_ratio = (c - low) / abs(c - o)
         close_position = (h - c) / candle_range
         if opposing_wick_ratio > cfg.entry_max_opposing_wick_ratio:
             return "opposing_wick"
