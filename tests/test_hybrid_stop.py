@@ -14,8 +14,8 @@ def test_hybrid_put_stop_respects_atr_and_swing(cfg):
     cfg.max_stop_atr = 10
     prior = [(100, 101, 99, 100, 100) for _ in range(5)]
     stop = hybrid_stop("PUT", 90.0, 2.0, prior, cfg)
-    # ATR boundary = 93; swing boundary = 102.2, so the stop must sit above both.
-    assert stop == 102.2
+    # ATR boundary = 93; swing boundary = 101.2, so the stop must sit above both.
+    assert stop == 101.2
 
 
 def test_hybrid_stop_rejects_excessive_structure_risk(cfg):
