@@ -64,6 +64,12 @@ class Config:
     volume_good_relative: float = 1.30
     volume_strong_relative: float = 1.50
     volume_very_high_relative: float = 2.00
+    # P4: conservative sideways-regime filter on finalized 5m candles.
+    regime_lookback_bars: int = 6
+    regime_sideways_efficiency_max: float = 0.20
+    regime_sideways_ema_gap_atr_max: float = 0.15
+    regime_trending_efficiency_min: float = 0.35
+    regime_trending_ema_gap_atr_min: float = 0.20
 
     @classmethod
     def from_env(cls, env=os.environ) -> "Config":
