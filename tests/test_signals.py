@@ -5,7 +5,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from app.indicators import Indicators, Snap
 from app.instruments import Contract
 from app.service import Service
-from app.strategy import Signal, Strategy, entry_candle_quality
+from app.strategy import Signal, Strategy, entry_candle_quality, volume_confirmation
 from app.web import build_app
 
 from .conftest import at, clock_at
@@ -154,6 +154,7 @@ def test_dispatch_caps_and_formats(cfg):
         svc.candidates.append(Signal(tok, "CALL", 100.0, 97.0, snap))
     svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar and "CALL (CE)" in sent[0]
+    assert "RVOL 1.00x (normal)" in sent[0]
     assert "https://www.tradingview.com/chart/?symbol=NSE%3AU0" in sent[0]
     # Replayed candidate on the same finalized candle is suppressed.
     svc.candidates.append(Signal("0", "CALL", 100.0, 97.0, snap))
@@ -232,3 +233,78 @@ def test_strategy_applies_p2_before_hybrid_stop(cfg, monkeypatch):
     assert result is None
     assert st.stats["entry_candle_rejected_weak_body"] == 1
     assert not stop_calls
+
+
+
+def test_p3_relative_volume_classification_and_minimum(cfg):
+    prior = [
+        (at(9, 15) - timedelta(minutes=5 * (20 - i)), (100, 101, 99, 100, 100))
+        for i in range(20)
+    ]
+    for current, expected in (
+        (70, "weak"),
+        (99, "weak"),
+        (100, "normal"),
+        (129, "normal"),
+        (130, "good"),
+        (149, "good"),
+        (150, "strong"),
+        (199, "strong"),
+        (200, "very_high"),
+    ):
+        result, rejection = volume_confirmation(prior, current, cfg)
+        assert rejection is None
+        assert result.classification == expected
+        assert result.relative_volume == current / 100
+    result, rejection = volume_confirmation(prior, 69, cfg)
+    assert result is None and rejection == "low_relative_volume"
+
+
+def test_p3_increasing_volume_bonus_and_bad_history(cfg):
+    prior = [
+        (at(9, 15) - timedelta(minutes=5 * (20 - i)),
+         (100, 101, 99, 100, 80 if i == 18 else 90 if i == 19 else 100))
+        for i in range(20)
+    ]
+    result, rejection = volume_confirmation(prior, 100, cfg)
+    assert rejection is None and result.classification == "normal"
+    assert result.increasing and result.score == 1
+
+    result, rejection = volume_confirmation(prior[-5:], 100, cfg)
+    assert result is None and rejection == "insufficient_volume_history"
+    invalid = prior[:-1] + [(prior[-1][0], (100, 101, 99, 100, -1))]
+    result, rejection = volume_confirmation(invalid, 100, cfg)
+    assert result is None and rejection == "invalid_volume"
+
+
+def test_p3_strategy_accepts_normal_volume_and_attaches_rvol(cfg, monkeypatch):
+    import app.strategy as strategy_module
+
+    class Series:
+        def __init__(self):
+            self.cur = Snap(at(9, 30), 109, 110, 99, 100, 99, 99, 60, 2, 30, 10, 25, 200, 100)
+            self.prev = Snap(at(9, 25), 100, 101, 99, 100, 99, 99, 60, 2, 30, 10, 24, 199, 99)
+            self.bars = {
+                at(9, 30) - timedelta(minutes=5 * (20 - i)):
+                (100, 101, 99, 100, 100) for i in range(20)
+            }
+
+        def put(self, items):
+            self.bars.update(items)
+            return True
+
+    cfg.min_bars = 1
+    st = Strategy(cfg)
+    st.series["p3"] = Series()
+    monkeypatch.setattr(strategy_module, "setup",
+                        lambda snap, _cfg: "CALL" if snap.start == at(9, 30) else None)
+    monkeypatch.setattr(strategy_module, "hybrid_stop", lambda *args: 95.0)
+
+    result = st.add("p3", [(at(9, 30), (100, 110, 99, 109, 100))],
+                    at(9, 35, 10), True)
+    assert isinstance(result, Signal)
+    assert result.relative_volume == 1.0
+    assert result.volume_classification == "normal"
+    assert not result.volume_increasing
+    assert st.stats["entry_volume_accepted"] == 1
+    assert st.stats["entry_volume_normal"] == 1
