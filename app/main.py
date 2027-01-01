@@ -15,7 +15,7 @@ from .service import Service
 async def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     cfg = Config.from_env()
-    svc = Service(cfg)
+    svc = await asyncio.to_thread(Service, cfg)
     runner = web.AppRunner(build_app(svc), access_log=None)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", cfg.port).start()
