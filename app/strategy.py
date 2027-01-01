@@ -19,6 +19,10 @@ class Signal:
     price: float
     stop: float
     snap: Snap
+    relative_volume: float = 1.0
+    volume_classification: str = "normal"
+    volume_increasing: bool = False
+    volume_score: int = 0
 
 
 @dataclass
@@ -144,6 +148,75 @@ def entry_candle_quality(s: Snap | None, side: str, cfg) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class VolumeAssessment:
+    relative_volume: float
+    classification: str
+    increasing: bool
+    score: int
+
+
+def volume_confirmation(prior_bars: list, current_volume: float, cfg) -> tuple[VolumeAssessment | None, str | None]:
+    """Classify current closed-candle volume against the prior same-instrument bars.
+
+    The current candle is excluded from the baseline. Low participation below the
+    configured floor is rejected; weak/normal participation is allowed. Increasing
+    volume and stronger RVOL contribute a small tie-break ranking score.
+    """
+    try:
+        lookback = int(cfg.volume_lookback_bars)
+        minimum = float(cfg.volume_min_relative)
+        good = float(cfg.volume_good_relative)
+        strong = float(cfg.volume_strong_relative)
+        very_high = float(cfg.volume_very_high_relative)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None, "invalid_volume_config"
+    if (lookback < 3 or not all(isfinite(v) for v in (minimum, good, strong, very_high))
+            or not 0 < minimum <= 1 or not 1 <= good < strong < very_high):
+        return None, "invalid_volume_config"
+    if len(prior_bars) < lookback:
+        return None, "insufficient_volume_history"
+    try:
+        baseline_bars = prior_bars[-lookback:]
+        baseline = [float(bar[4]) for bar in baseline_bars if len(bar) >= 5]
+        current = float(current_volume)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None, "invalid_volume"
+    if (len(baseline) != lookback or not all(isfinite(v) and v >= 0 for v in baseline)
+            or not isfinite(current) or current < 0):
+        return None, "invalid_volume"
+    average = sum(baseline) / lookback
+    if average <= 0:
+        return None, "invalid_volume_history"
+    relative = current / average
+    if not isfinite(relative):
+        return None, "invalid_volume"
+    if relative < minimum:
+        return None, "low_relative_volume"
+
+    if relative < 1.0:
+        classification = "weak"
+    elif relative < good:
+        classification = "normal"
+    elif relative < strong:
+        classification = "good"
+    elif relative < very_high:
+        classification = "strong"
+    else:
+        classification = "very_high"
+
+    increasing = False
+    try:
+        previous_two = [float(bar[4]) for bar in prior_bars[-2:]]
+        increasing = (len(previous_two) == 2 and all(isfinite(v) and v >= 0 for v in previous_two)
+                      and current > previous_two[1] > previous_two[0])
+    except (TypeError, ValueError, IndexError, OverflowError):
+        increasing = False
+    score = (int(relative >= good) + int(relative >= strong)
+             + int(relative >= very_high) + int(increasing))
+    return VolumeAssessment(relative, classification, increasing, score), None
+
+
 def hybrid_stop(side: str, entry: float, atr: float, prior_bars: list, cfg) -> float | None:
     """Return a stop beyond ATR and the latest confirmed 2-left/2-right swing.
 
@@ -223,9 +296,17 @@ class Strategy:
         if rejection:
             self.stats[f"entry_candle_rejected_{rejection}"] += 1
             return None
+        prior = [bar for bar_start, bar in sorted(s.bars.items()) if bar_start < cur.start]
+        current_bar = s.bars.get(cur.start)
+        if current_bar is None or len(current_bar) < 5:
+            self.stats["entry_volume_rejected_invalid_volume"] += 1
+            return None
+        volume, volume_rejection = volume_confirmation(prior, current_bar[4], self.cfg)
+        if volume_rejection:
+            self.stats[f"entry_volume_rejected_{volume_rejection}"] += 1
+            return None
         if now < self.cooldown.get(token, now):
             return None
-        prior = [bar for bar_start, bar in sorted(s.bars.items()) if bar_start < cur.start]
         stop = hybrid_stop(side, cur.close, cur.atr, prior, self.cfg)
         if stop is None:
             self.stats["stop_rejected"] += 1
@@ -233,7 +314,12 @@ class Strategy:
         self.stats[side] += 1
         self.stats["hybrid_stop_accepted"] += 1
         self.stats["entry_candle_accepted"] += 1
-        return Signal(token, side, cur.close, stop, cur)
+        self.stats["entry_volume_accepted"] += 1
+        self.stats[f"entry_volume_{volume.classification}"] += 1
+        if volume.increasing:
+            self.stats["entry_volume_increasing"] += 1
+        return Signal(token, side, cur.close, stop, cur, volume.relative_volume,
+                      volume.classification, volume.increasing, volume.score)
 
     def open(self, sig: Signal, now: datetime):
         self.trades[sig.token] = Trade(sig.side, sig.price, sig.stop, now, sig.snap.start)
