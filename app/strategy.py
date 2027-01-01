@@ -81,36 +81,51 @@ def setup(s: Snap | None, cfg) -> str | None:
 
 
 def hybrid_stop(side: str, entry: float, atr: float, prior_bars: list, cfg) -> float | None:
-    """Return a stop beyond both ATR and recent swing structure, or reject excessive risk.
+    """Return a stop beyond ATR and the latest confirmed 2-left/2-right swing.
 
-    prior_bars are chronological (open, high, low, close, volume) tuples and
-    deliberately exclude the signal candle. A CALL stop sits below the lower
-    of the ATR stop and swing-low stop; a PUT stop sits above the higher
-    boundary. This avoids placing the stop inside either reference.
+    The signal candle is excluded. A pivot is used only after two subsequent
+    closed candles confirm it; absent pivots or excessive risk reject the entry.
     """
-    if side not in ("CALL", "PUT") or atr is None or atr <= 0 or entry <= 0:
+    if side not in ("CALL", "PUT") or atr is None or not isfinite(atr) or atr <= 0:
+        return None
+    if not isfinite(entry) or entry <= 0:
         return None
     lookback = cfg.stop_swing_lookback
-    if lookback < 2 or len(prior_bars) < lookback:
+    if lookback < 5 or len(prior_bars) < lookback:
         return None
     window = prior_bars[-lookback:]
     if any(len(bar) < 5 or not all(isfinite(float(v)) for v in bar[:4])
            or float(bar[1]) < float(bar[2]) for bar in window):
         return None
+
+    # Search backwards so the most recent confirmed pivot is selected.
+    swing = None
+    for i in range(len(window) - 3, 1, -1):
+        left, pivot, right = window[i - 2:i], window[i], window[i + 1:i + 3]
+        if side == "CALL":
+            level = float(pivot[2])
+            if level <= min(float(bar[2]) for bar in left) and level < min(float(bar[2]) for bar in right):
+                swing = level
+                break
+        else:
+            level = float(pivot[1])
+            if level >= max(float(bar[1]) for bar in left) and level > max(float(bar[1]) for bar in right):
+                swing = level
+                break
+    if swing is None:
+        return None
+
     buffer = cfg.stop_swing_buffer_atr * atr
     atr_distance = cfg.stop_atr * atr
     if side == "CALL":
-        swing_stop = min(float(bar[2]) for bar in window) - buffer
-        stop = min(entry - atr_distance, swing_stop)
+        stop = min(entry - atr_distance, swing - buffer)
         risk = entry - stop
     else:
-        swing_stop = max(float(bar[1]) for bar in window) + buffer
-        stop = max(entry + atr_distance, swing_stop)
+        stop = max(entry + atr_distance, swing + buffer)
         risk = stop - entry
     if risk <= 0 or risk > cfg.max_stop_atr * atr:
         return None
     return stop
-
 
 class Strategy:
     def __init__(self, cfg):
