@@ -212,7 +212,8 @@ class Service:
         if self.broker.failures:
             out.append(f"Angel One login: {self.broker.last_error}")
         if self.mapping_errors:
-            out.append("unresolved symbols: " + ", ".join(sorted(self.mapping_errors)))
+            out.append("unresolved symbols: " + "; ".join(
+                f"{name}: {self.mapping_errors[name]}" for name in sorted(self.mapping_errors)))
         if self.history_error:
             out.append(f"history: {self.history_error}")
         late = self.clock.time() - self.started > 600
