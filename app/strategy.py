@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
+from math import isfinite
 
 from .clock import BUCKET
 from .indicators import Indicators, Snap
@@ -93,7 +94,7 @@ def hybrid_stop(side: str, entry: float, atr: float, prior_bars: list, cfg) -> f
     if lookback < 2 or len(prior_bars) < lookback:
         return None
     window = prior_bars[-lookback:]
-    if any(len(bar) < 5 or not all(float(v) == float(v) for v in bar[:4])
+    if any(len(bar) < 5 or not all(isfinite(float(v)) for v in bar[:4])
            or float(bar[1]) < float(bar[2]) for bar in window):
         return None
     buffer = cfg.stop_swing_buffer_atr * atr
