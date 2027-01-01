@@ -440,3 +440,12 @@ def test_dispatch_expires_late_candidates_and_keeps_candle_groups_separate(cfg):
     svc.clock = clock_at(at(11, 5, 4))
     svc.dispatch()
     assert len(sent) == 1 and "NEXT" in sent[0]
+
+    # A candidate cannot be dispatched under a different candle's identity.
+    wrong = Snap(at(11, 5), 102, 103, 101, 102, 101, 101, 62, 2, 32, 10, 27, 202)
+    svc.candidate_batches[at(11, 0)] = [
+        Signal("wrong", "CALL", 102.0, 99.0, wrong)
+    ]
+    svc.candidate_deadlines[at(11, 0)] = svc.clock.now()
+    svc.dispatch()
+    assert svc.stats["signals_candle_identity_mismatch"] == 1
