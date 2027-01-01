@@ -36,6 +36,9 @@ def build_app(svc) -> web.Application:
     async def ping(_):
         return web.Response(status=204)
 
+    async def symbols(_):
+        return web.json_response(svc.symbol_status())
+
     async def health(_):
         errors = [_error_item(item) for item in svc.errors()]
         return web.json_response({
@@ -62,5 +65,6 @@ def build_app(svc) -> web.Application:
 
     app = web.Application()
     app.cleanup_ctx.append(self_ping)
-    app.add_routes([web.get("/ping", ping), web.get("/health", health), web.get("/", ping)])
+    app.add_routes([web.get("/ping", ping), web.get("/health", health),
+                    web.get("/symbols", symbols), web.get("/", ping)])
     return app
