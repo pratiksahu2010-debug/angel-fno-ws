@@ -19,12 +19,12 @@ class SignalLedger:
         self.db.execute("PRAGMA busy_timeout=10000")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS signals (
-                signal_key TEXT PRIMARY KEY, token TEXT NOT NULL, side TEXT NOT NULL,
+                signal_key TEXT PRIMARY KEY, symbol TEXT NOT NULL, token TEXT NOT NULL, side TEXT NOT NULL,
                 candle_start TEXT NOT NULL, accepted_at TEXT NOT NULL,
-                UNIQUE(token, side, candle_start)
+                UNIQUE(symbol, side, candle_start)
             );
             CREATE TABLE IF NOT EXISTS active_trades (
-                token TEXT PRIMARY KEY, signal_key TEXT NOT NULL UNIQUE, side TEXT NOT NULL,
+                token TEXT PRIMARY KEY, symbol TEXT NOT NULL UNIQUE, signal_key TEXT NOT NULL UNIQUE, side TEXT NOT NULL,
                 entry REAL NOT NULL, stop REAL NOT NULL, opened_at TEXT NOT NULL, bar_start TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS deliveries (
@@ -37,27 +37,28 @@ class SignalLedger:
         self.db.execute("UPDATE deliveries SET status='unknown' WHERE status='sending'")
 
     @staticmethod
-    def identity(sig) -> str:
-        return f"{sig.token}|{sig.side}|{sig.snap.start.isoformat()}"
+    def identity(sig, symbol: str | None = None) -> str:
+        return f"{symbol or sig.token}|{sig.side}|{sig.snap.start.isoformat()}"
 
-    def reserve_entry(self, sig, now: datetime, body: str, ttl: float) -> str | None:
-        key = self.identity(sig)
+    def reserve_entry(self, sig, now: datetime, body: str, ttl: float, symbol: str | None = None) -> str | None:
+        symbol = symbol or sig.token
+        key = self.identity(sig, symbol)
         delivery_key = f"entry:{key}"
         self.db.execute("BEGIN IMMEDIATE")
         try:
-            if self.db.execute("SELECT 1 FROM active_trades WHERE token=?", (sig.token,)).fetchone():
+            if self.db.execute("SELECT 1 FROM active_trades WHERE symbol=?", (symbol,)).fetchone():
                 self.db.execute("ROLLBACK")
                 return None
             try:
                 self.db.execute(
-                    "INSERT INTO signals VALUES (?, ?, ?, ?, ?)",
-                    (key, sig.token, sig.side, sig.snap.start.isoformat(), now.isoformat()))
+                    "INSERT INTO signals VALUES (?, ?, ?, ?, ?, ?)",
+                    (key, symbol, sig.token, sig.side, sig.snap.start.isoformat(), now.isoformat()))
             except sqlite3.IntegrityError:
                 self.db.execute("ROLLBACK")
                 return None
             self.db.execute(
-                "INSERT INTO active_trades VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (sig.token, key, sig.side, sig.price, sig.stop, now.isoformat(), sig.snap.start.isoformat()))
+                "INSERT INTO active_trades VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (sig.token, symbol, key, sig.side, sig.price, sig.stop, now.isoformat(), sig.snap.start.isoformat()))
             created = time.time()
             self.db.execute(
                 "INSERT INTO deliveries(delivery_key, body, created_at, expires_at) VALUES (?, ?, ?, ?)",
