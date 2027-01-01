@@ -351,7 +351,7 @@ class Service:
                     status = "stale_feed"
                 elif not last_eval:
                     status = "waiting_for_closed_candle"
-                elif age is not None and age > 2 * BUCKET.total_seconds() + self.cfg.grace_s + self.cfg.tick_s:
+                elif age is not None and age > BUCKET.total_seconds() + self.cfg.grace_s + self.cfg.tick_s:
                     status = "evaluation_delayed"
                 else:
                     status = "evaluated"
