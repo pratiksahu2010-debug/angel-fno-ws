@@ -90,6 +90,59 @@ def setup(s: Snap | None, cfg) -> str | None:
     return None
 
 
+def entry_candle_quality(s: Snap | None, side: str, cfg) -> str | None:
+    """Return a rejection reason, or None when a closed entry candle passes P2.
+
+    Ratios are measured against the candle's complete high-low range. CALLs need
+    a bullish body, limited upper (counter-trend) wick, and a close near the high.
+    PUTs use the exact mirror image. Invalid or incomplete OHLC fails closed.
+    """
+    if s is None or side not in ("CALL", "PUT") or s.open is None:
+        return "invalid_ohlc"
+    values = (s.open, s.high, s.low, s.close)
+    if not all(isfinite(float(value)) for value in values):
+        return "invalid_ohlc"
+    o, h, low, c = map(float, values)
+    candle_range = h - low
+    if candle_range <= 0 or h < max(o, c) or low > min(o, c):
+        return "invalid_ohlc"
+
+    thresholds = (
+        cfg.entry_min_body_ratio,
+        cfg.entry_max_opposing_wick_ratio,
+        cfg.entry_close_position,
+    )
+    if (not all(isfinite(float(value)) for value in thresholds)
+            or not 0 < cfg.entry_min_body_ratio <= 1
+            or not 0 <= cfg.entry_max_opposing_wick_ratio <= 1
+            or not 0.5 < cfg.entry_close_position <= 1):
+        return "invalid_quality_config"
+
+    body_ratio = abs(c - o) / candle_range
+    if body_ratio < cfg.entry_min_body_ratio:
+        return "weak_body"
+
+    if side == "CALL":
+        if c <= o:
+            return "wrong_direction"
+        opposing_wick_ratio = (h - c) / candle_range
+        close_position = (c - low) / candle_range
+        if opposing_wick_ratio > cfg.entry_max_opposing_wick_ratio:
+            return "opposing_wick"
+        if close_position < cfg.entry_close_position:
+            return "close_position"
+    else:
+        if c >= o:
+            return "wrong_direction"
+        opposing_wick_ratio = (c - low) / candle_range
+        close_position = (h - c) / candle_range
+        if opposing_wick_ratio > cfg.entry_max_opposing_wick_ratio:
+            return "opposing_wick"
+        if close_position < cfg.entry_close_position:
+            return "close_position"
+    return None
+
+
 def hybrid_stop(side: str, entry: float, atr: float, prior_bars: list, cfg) -> float | None:
     """Return a stop beyond ATR and the latest confirmed 2-left/2-right swing.
 
@@ -137,6 +190,7 @@ def hybrid_stop(side: str, entry: float, atr: float, prior_bars: list, cfg) -> f
         return None
     return stop
 
+
 class Strategy:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -161,8 +215,12 @@ class Strategy:
         if not time.fromisoformat(self.cfg.entry_from) <= end.time() <= time.fromisoformat(self.cfg.entry_to):
             return None
         side = setup(cur, self.cfg)
-        # fire only on the bar where the setup appears, with trend strength rising
+        # Fire only on the bar where the technical setup appears, with trend strength rising.
         if not side or side == setup(prev, self.cfg) or cur.adx <= prev.adx:
+            return None
+        rejection = entry_candle_quality(cur, side, self.cfg)
+        if rejection:
+            self.stats[f"entry_candle_rejected_{rejection}"] += 1
             return None
         if now < self.cooldown.get(token, now):
             return None
@@ -173,6 +231,7 @@ class Strategy:
             return None
         self.stats[side] += 1
         self.stats["hybrid_stop_accepted"] += 1
+        self.stats["entry_candle_accepted"] += 1
         return Signal(token, side, cur.close, stop, cur)
 
     def open(self, sig: Signal, now: datetime):
