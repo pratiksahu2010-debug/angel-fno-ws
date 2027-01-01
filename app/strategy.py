@@ -23,6 +23,9 @@ class Signal:
     volume_classification: str = "normal"
     volume_increasing: bool = False
     volume_score: int = 0
+    market_regime: str = "mixed"
+    trend_efficiency: float = 0.0
+    ema_gap_atr: float = 0.0
 
 
 @dataclass
@@ -217,6 +220,57 @@ def volume_confirmation(prior_bars: list, current_volume: float, cfg) -> tuple[V
     return VolumeAssessment(relative, classification, increasing, score), None
 
 
+@dataclass(frozen=True)
+class RegimeAssessment:
+    classification: str
+    efficiency: float
+    ema_gap_atr: float
+
+
+def market_regime(snap: Snap | None, prior_bars: list, cfg) -> tuple[RegimeAssessment | None, str | None]:
+    """Detect a clearly sideways market using closed-bar efficiency and EMA spread.
+
+    Efficiency ratio is net close-to-close movement divided by total absolute
+    close-to-close movement. EMA separation is normalized by ATR. Only a market
+    that is weak on BOTH measures is rejected; mixed conditions remain eligible.
+    """
+    try:
+        lookback = int(cfg.regime_lookback_bars)
+        sideways_eff = float(cfg.regime_sideways_efficiency_max)
+        sideways_gap = float(cfg.regime_sideways_ema_gap_atr_max)
+        trend_eff = float(cfg.regime_trending_efficiency_min)
+        trend_gap = float(cfg.regime_trending_ema_gap_atr_min)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None, "invalid_regime_config"
+    limits = (sideways_eff, sideways_gap, trend_eff, trend_gap)
+    if (lookback < 4 or not all(isfinite(v) for v in limits)
+            or not 0 <= sideways_eff < trend_eff <= 1
+            or not 0 <= sideways_gap < trend_gap):
+        return None, "invalid_regime_config"
+    if snap is None or len(prior_bars) < lookback - 1:
+        return None, "insufficient_regime_history"
+    try:
+        closes = [float(bar[3]) for bar in prior_bars[-(lookback - 1):]] + [float(snap.close)]
+        atr = float(snap.atr)
+        ema9, ema21 = float(snap.ema9), float(snap.ema21)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None, "invalid_regime_data"
+    if (len(closes) != lookback or not all(isfinite(v) and v > 0 for v in closes)
+            or not isfinite(atr) or atr <= 0
+            or not isfinite(ema9) or not isfinite(ema21)):
+        return None, "invalid_regime_data"
+    path = sum(abs(closes[i] - closes[i - 1]) for i in range(1, len(closes)))
+    efficiency = abs(closes[-1] - closes[0]) / path if path > 0 else 0.0
+    gap = abs(ema9 - ema21) / atr
+    if not isfinite(efficiency) or not isfinite(gap):
+        return None, "invalid_regime_data"
+    if efficiency < sideways_eff and gap < sideways_gap:
+        return RegimeAssessment("sideways", efficiency, gap), "sideways_market"
+    classification = ("trending" if efficiency >= trend_eff and gap >= trend_gap
+                      else "mixed")
+    return RegimeAssessment(classification, efficiency, gap), None
+
+
 def hybrid_stop(side: str, entry: float, atr: float, prior_bars: list, cfg) -> float | None:
     """Return a stop beyond ATR and the latest confirmed 2-left/2-right swing.
 
@@ -305,6 +359,10 @@ class Strategy:
         if volume_rejection:
             self.stats[f"entry_volume_rejected_{volume_rejection}"] += 1
             return None
+        regime, regime_rejection = market_regime(cur, prior, self.cfg)
+        if regime_rejection:
+            self.stats[f"entry_regime_rejected_{regime_rejection}"] += 1
+            return None
         if now < self.cooldown.get(token, now):
             return None
         stop = hybrid_stop(side, cur.close, cur.atr, prior, self.cfg)
@@ -318,8 +376,10 @@ class Strategy:
         self.stats[f"entry_volume_{volume.classification}"] += 1
         if volume.increasing:
             self.stats["entry_volume_increasing"] += 1
+        self.stats[f"entry_regime_{regime.classification}"] += 1
         return Signal(token, side, cur.close, stop, cur, volume.relative_volume,
-                      volume.classification, volume.increasing, volume.score)
+                      volume.classification, volume.increasing, volume.score,
+                      regime.classification, regime.efficiency, regime.ema_gap_atr)
 
     def open(self, sig: Signal, now: datetime):
         self.trades[sig.token] = Trade(sig.side, sig.price, sig.stop, now, sig.snap.start)
