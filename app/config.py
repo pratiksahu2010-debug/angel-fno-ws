@@ -54,6 +54,10 @@ class Config:
     entry_to: str = "14:45"
     square_off: str = "15:15"
     max_signals_per_bar: int = 5
+    # P2: closed entry-candle quality thresholds (ratios of full candle range).
+    entry_min_body_ratio: float = 0.55
+    entry_max_opposing_wick_ratio: float = 0.25
+    entry_close_position: float = 0.75
 
     @classmethod
     def from_env(cls, env=os.environ) -> "Config":
