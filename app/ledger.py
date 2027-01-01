@@ -5,6 +5,7 @@ All methods are synchronous by design; callers in async code MUST use asyncio.to
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ class SignalLedger:
         self.pg = bool(database_url)
         self.pool = None
         self.db = None
+        self.lock = threading.RLock()
         if self.pg:
             try:
                 from psycopg_pool import ConnectionPool
@@ -31,7 +33,7 @@ class SignalLedger:
         else:
             target = Path(path)
             target.parent.mkdir(parents=True, exist_ok=True)
-            self.db = sqlite3.connect(str(target), timeout=10, isolation_level=None)
+            self.db = sqlite3.connect(str(target), timeout=10, isolation_level=None, check_same_thread=False)
             self.db.row_factory = sqlite3.Row
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.execute("PRAGMA busy_timeout=10000")
@@ -92,7 +94,7 @@ class SignalLedger:
                 conn.execute("UPDATE deliveries SET status='unknown' WHERE status='sending'")
 
     def _conn(self):
-        return self.pool.connection() if self.pg else _SQLiteContext(self.db)
+        return self.pool.connection() if self.pg else _SQLiteContext(self.db, self.lock)
 
     @staticmethod
     def identity(sig, symbol=None):
@@ -255,11 +257,14 @@ class SignalLedger:
 
 
 class _SQLiteContext:
-    def __init__(self, db):
+    def __init__(self, db, lock):
         self.db=db
+        self.lock=lock
     def __enter__(self):
+        self.lock.acquire()
         return self
     def __exit__(self, typ, value, tb):
+        self.lock.release()
         return False
     def __getattr__(self, name):
         return getattr(self.db, name)
