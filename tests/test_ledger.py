@@ -55,3 +55,32 @@ def test_delivery_ledger_deduplicates_and_does_not_retry_ambiguous_send(tmp_path
     assert ledger.next_delivery() is None
     assert ledger.db.execute("SELECT status FROM deliveries WHERE delivery_key='exit:one'").fetchone()["status"] == "unknown"
     ledger.close()
+
+
+
+def test_trade_history_and_symbol_evaluation_are_persisted(tmp_path):
+    ledger = SignalLedger(str(tmp_path / "ledger.sqlite3"))
+    sig = Signal("T9", "PUT", 200.0, 205.0,
+                 Snap(at(10, 0), 200, 201, 199, 200, 201, 201, 40, 2, 30, 10, 25, 200))
+    key = ledger.reserve_entry(sig, at(10, 5), "PUT entry", 300, symbol="RELIANCE")
+    assert key
+    exit_key = ledger.close_trade("T9", "PUT exit", 1800, 195.0, "stop hit",
+                                  at(10, 25).isoformat(), 5.0, 20)
+    assert exit_key == f"exit:{key.removeprefix('entry:')}"
+    row = ledger.db.execute("SELECT * FROM trade_history WHERE signal_key=?",
+                            (key.removeprefix("entry:"),)).fetchone()
+    assert row["symbol"] == "RELIANCE"
+    assert row["exit_price"] == 195.0
+    assert row["reason"] == "stop hit"
+    assert row["holding_minutes"] == 20
+
+    ledger.record_evaluation("RELIANCE", "T9", at(10, 0).isoformat(),
+                             at(10, 5).isoformat(), "evaluated",
+                             "entry_volume_rejected_low_relative_volume", None, 18.0, 0.62)
+    ledger.record_evaluation("RELIANCE", "T9", at(10, 0).isoformat(),
+                             at(10, 5).isoformat(), "signal", "signal_accepted", 8.2, 27.0, 1.4)
+    evaluations = ledger.db.execute("SELECT * FROM symbol_evaluations").fetchall()
+    assert len(evaluations) == 1
+    assert evaluations[0]["outcome"] == "signal"
+    assert evaluations[0]["quality_score"] == 8.2
+    ledger.close()
