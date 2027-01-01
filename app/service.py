@@ -47,7 +47,6 @@ class Service:
         self.warmed: set[str] = set()
         self.pending: dict[str, dict] = {}  # token -> {bar start: attempts}
         self.retry_at: dict[str, datetime] = {}
-        self.candidates: list[Signal] = []  # legacy compatibility queue
         self.candidate_batches: dict[datetime, list[Signal]] = {}
         self.candidate_deadlines: dict[datetime, datetime] = {}
         self.sent_per_bar: Counter = Counter()
@@ -176,7 +175,6 @@ class Service:
                 self.pending.clear()
                 self.candidate_batches.clear()
                 self.candidate_deadlines.clear()
-                self.candidates.clear()
             self.feed.drain()  # apply queued ticks before closing a bucket
             self.on_candles(self.engine.flush(now, self.feed.last_packet * 1000))
             self.dispatch()
