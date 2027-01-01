@@ -2,3 +2,4 @@ aiohttp==3.14.5
 ijson==3.6.0
 pyotp==2.12.5
 tzdata==2026.6
+psycopg[binary,pool]==3.3.2

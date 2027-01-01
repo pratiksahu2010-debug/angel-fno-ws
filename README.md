@@ -59,11 +59,17 @@ no profit after 60 min, or 15:15. Prices are **futures** prices; choose the opti
   of that same setup is suppressed; a later candle remains eligible after the prior trade closes.
 - An active-trade guard prevents overlapping entries for one contract. It does not create a permanent
   symbol/direction lock or add a new cooldown.
-- Accepted entries and exits are written to a SQLite ledger with a durable Telegram outbox. Exit
-  notification keys are tied to the accepted entry, so repeated exit handling cannot enqueue duplicates.
-- Set `LEDGER_PATH=/var/data/signal-ledger.sqlite3` and mount a persistent volume at `/var/data`
-  on Render to retain the ledger across deploys/restarts. Without a persistent mounted volume, the
-  SQLite file may be lost when the service instance is replaced.
+- Accepted entries, active trades, tightened stops and Telegram outbox rows are committed atomically.
+  Exit notification keys are tied to the accepted entry, so repeated exit handling cannot enqueue duplicates.
+- **Production: set `DATABASE_URL` in Render to the Neon pooled PostgreSQL connection string**
+  (hostname contains `-pooler`). Keep it as a secret; never commit it. The app creates/updates its
+  required tables and indexes at startup. The direct Neon URL is for administration/migrations, not
+  the bot's normal runtime connection.
+- Without `DATABASE_URL`, SQLite is used only as a local-development fallback. Do not run production
+  on ephemeral Render SQLite storage.
+- Database calls run in worker threads so PostgreSQL network latency does not block tick/candle
+  processing. If durable entry reservation fails, the bot refuses new entries; existing positions
+  continue to be monitored in memory. Do not add a second SQLite fallback while Neon is configured.
 - Telegram has no sendMessage idempotency key. If a request times out after submission, the ledger
   marks delivery as unknown and does not blindly retry it; this avoids duplicate alerts but an alert
   with an ambiguous outcome may need manual checking.
@@ -95,3 +101,24 @@ the score out of 10. The score is a ranking heuristic, not a probability of prof
 
 
 P6 dispatch batching uses a fixed 2-second collection window starting when the first eligible candidate for a finalized candle arrives (the candle engine has its own finalization grace period). Candidates are grouped by the exact 5-minute candle start, ranked only within that group, and dispatched once the window ends. Candidates arriving at or after the batch deadline are counted as stale and discarded; old candidates are also expired, and a late candidate cannot reopen a batch or be mixed into a later candle. Dispatch batches more than 2 seconds overdue are discarded. The existing per-candle alert cap, active-trade guard, and ledger deduplication remain in force.
+
+
+## Neon PostgreSQL analytics
+Neon stores:
+- `signals`, `active_trades`, and `deliveries`: atomic entry reservation, active-position recovery,
+  monotonic trailing-stop persistence, and duplicate-safe Telegram outbox delivery.
+- `trade_history`: completed trade side, entry, stop at exit, exit price, reason, points and holding time.
+  These are observed/estimated futures prices, not broker-confirmed fills.
+- `symbol_evaluations`: one upsert per token and finalized 5-minute candle, with outcome, strategy
+  counter/rejection reason summary, quality score, ADX and RVOL where available. Raw WebSocket ticks
+  are never written to PostgreSQL.
+- `health_events`: feed disconnect/resubscribe/server events for operational diagnosis.
+- `/analytics`: read-only summary of accepted signals, closed-trade win/loss rate,
+  average/net futures points, finalized evaluations and the most common evaluation/rejection
+  counter summaries. It is diagnostic history, not a profitability guarantee.
+
+The Free Neon compute may suspend after inactivity, so the first database operation after a quiet
+period can be slower. Entry reservation is fail-closed if it cannot complete. Validate cold-start
+latency and database health before relying on live alerts. This integration does not automatically
+copy any old SQLite ledger rows into Neon; take a backup and migrate historical records separately
+if an existing persistent SQLite file contains data you need.

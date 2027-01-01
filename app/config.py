@@ -38,6 +38,7 @@ class Config:
     telegram_chat_id: str = ""
     render_external_url: str = ""  # set by Render
     ledger_path: str = str(ROOT / "data/signal-ledger.sqlite3")
+    database_url: str = ""
     # strategy
     adx_min: float = 20.0
     max_extension_atr: float = 1.2
