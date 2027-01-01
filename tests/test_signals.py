@@ -5,7 +5,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from app.indicators import Indicators, Snap
 from app.instruments import Contract
 from app.service import Service
-from app.strategy import Signal, Strategy, entry_candle_quality, volume_confirmation
+from app.strategy import (Signal, Strategy, entry_candle_quality, market_regime,
+                          volume_confirmation)
 from app.web import build_app
 
 from .conftest import at, clock_at
@@ -303,3 +304,54 @@ def test_p3_strategy_accepts_normal_volume_and_attaches_rvol(cfg, monkeypatch):
     assert not result.volume_increasing
     assert st.stats["entry_volume_accepted"] == 1
     assert st.stats["entry_volume_normal"] == 1
+
+
+
+def test_p4_market_regime_rejects_only_clear_sideways(cfg):
+    prior = [(100, 101, 99, 100, 100) for _ in range(5)]
+    sideways = Snap(at(10, 0), 100, 101, 99, 100, 99.9, 99.8,
+                    50, 1, 20, 10, 25, 200, 100)
+    result, rejection = market_regime(sideways, prior, cfg)
+    assert rejection == "sideways_market"
+    assert result.classification == "sideways"
+
+    # Mixed conditions pass: either directional efficiency or EMA spread is enough
+    # to avoid the strict two-factor sideways rejection.
+    mixed = Snap(at(10, 0), 102, 103, 100, 100, 100.4, 100.0,
+                 50, 1, 20, 10, 25, 200, 102)
+    result, rejection = market_regime(mixed, prior, cfg)
+    assert rejection is None
+    assert result.classification in ("mixed", "trending")
+
+
+def test_p4_market_regime_classifies_trending_and_validates_history(cfg):
+    prior = [
+        (100, 101, 99, close, 100)
+        for close in (100, 101, 102, 103, 104)
+    ]
+    trending = Snap(at(10, 0), 105, 106, 104, 100, 104.5, 102.0,
+                    50, 1, 20, 10, 25, 200, 105)
+    result, rejection = market_regime(trending, prior, cfg)
+    assert rejection is None
+    assert result.classification == "trending"
+    assert result.efficiency == 1.0
+
+    result, rejection = market_regime(trending, prior[:2], cfg)
+    assert result is None and rejection == "insufficient_regime_history"
+
+
+def test_p4_regime_config_loads_from_environment():
+    from app.config import Config
+
+    cfg = Config.from_env({
+        "REGIME_LOOKBACK_BARS": "6",
+        "REGIME_SIDEWAYS_EFFICIENCY_MAX": "0.2",
+        "REGIME_SIDEWAYS_EMA_GAP_ATR_MAX": "0.15",
+        "REGIME_TRENDING_EFFICIENCY_MIN": "0.35",
+        "REGIME_TRENDING_EMA_GAP_ATR_MIN": "0.2",
+    })
+    assert cfg.regime_lookback_bars == 6
+    assert cfg.regime_sideways_efficiency_max == 0.2
+    assert cfg.regime_sideways_ema_gap_atr_max == 0.15
+    assert cfg.regime_trending_efficiency_min == 0.35
+    assert cfg.regime_trending_ema_gap_atr_min == 0.2
