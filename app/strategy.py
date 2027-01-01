@@ -137,7 +137,7 @@ def entry_candle_quality(s: Snap | None, side: str, cfg) -> str | None:
             return "wrong_direction"
         opposing_wick_ratio = (c - low) / abs(c - o)
         close_position = (h - c) / candle_range
-        if opposing_wick_ratio > cfg.entry_max_opposing_wick_ratio:
+        if opposing_wick_ratio > cfg.entry_max_opposing_wick_to_body:
             return "opposing_wick"
         if close_position < cfg.entry_close_position:
             return "close_position"
