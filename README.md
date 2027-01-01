@@ -113,6 +113,9 @@ Neon stores:
   counter/rejection reason summary, quality score, ADX and RVOL where available. Raw WebSocket ticks
   are never written to PostgreSQL.
 - `health_events`: feed disconnect/resubscribe/server events for operational diagnosis.
+- `/analytics`: read-only summary of accepted signals, closed-trade win/loss rate,
+  average/net futures points, finalized evaluations and the most common evaluation/rejection
+  counter summaries. It is diagnostic history, not a profitability guarantee.
 
 The Free Neon compute may suspend after inactivity, so the first database operation after a quiet
 period can be slower. Entry reservation is fail-closed if it cannot complete. Validate cold-start
