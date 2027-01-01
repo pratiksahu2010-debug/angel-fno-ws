@@ -12,7 +12,8 @@ from .candles import FINALIZED, REPAIR_PENDING, CandleEngine
 from .clock import BUCKET, Calendar, Clock
 from .feed import Feed
 from .instruments import load_universe, parse_futures, resolve, tradingview_url
-from .strategy import Exit, Signal, Strategy
+from .ledger import SignalLedger
+from .strategy import Exit, Signal, Strategy, Trade
 from .telegram import Telegram
 
 log = logging.getLogger("service")
@@ -27,7 +28,12 @@ class Service:
         self.broker = broker or Broker(cfg, self.clock)
         self.engine = CandleEngine(self.cal, cfg.grace_s)
         self.strategy = Strategy(cfg)
-        self.telegram = telegram or Telegram(cfg.telegram_bot_token, cfg.telegram_chat_id, self.health_text)
+        self.ledger = SignalLedger(cfg.ledger_path)
+        for row in self.ledger.active_trades(self.clock.now().date()):
+            self.strategy.trades[row["token"]] = Trade(
+                row["side"], row["entry"], row["stop"],
+                datetime.fromisoformat(row["opened_at"]), datetime.fromisoformat(row["bar_start"]))
+        self.telegram = telegram or Telegram(cfg.telegram_bot_token, cfg.telegram_chat_id, self.health_text, ledger=self.ledger)
         self.feed = Feed(cfg, self.broker, self.clock, self.cal, self.engine,
                          self.on_candles, self.event, ws_url)
         self.universe: list[str] = []
@@ -74,7 +80,7 @@ class Service:
                 self.pending.setdefault(c.token, {}).setdefault(c.start, 0)
 
     def dispatch(self):
-        """Strongest trends first, capped per candle so a market-wide move cannot flood the chat."""
+        """Dispatch once per finalized-candle identity without suppressing later setups."""
         batch, self.candidates = sorted(self.candidates, key=lambda s: -s.snap.adx), []
         now = self.clock.now()
         for s in batch:
@@ -82,22 +88,34 @@ class Service:
             if self.sent_per_bar[bar] >= self.cfg.max_signals_per_bar:
                 self.stats["signals_capped"] += 1
                 continue
-            self.sent_per_bar[bar] += 1
-            self.strategy.open(s, now)
+            if s.token in self.strategy.trades:
+                self.stats["signals_active_trade_blocked"] += 1
+                continue
             c, x = self.names[s.token], s.snap
             icon, opt = ("🟢", "CE") if s.side == "CALL" else ("🔴", "PE")
-            self.telegram.send(
-                f"{icon} {s.side} ({opt}) {c.underlying}\n"
-                f"Fut {c.symbol}: {s.price:.2f}\nStop (fut): {s.stop:.2f}\n"
-                f"EMA9/21 {x.ema9:.2f}/{x.ema21:.2f} | VWAP {x.vwap:.2f}\n"
-                f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\n"
-                f"5m candle closed {(bar + BUCKET):%H:%M}\n"
+            message = (
+                f"{icon} {s.side} ({opt}) {c.underlying}\\n"
+                f"Fut {c.symbol}: {s.price:.2f}\\nStop (fut): {s.stop:.2f}\\n"
+                f"EMA9/21 {x.ema9:.2f}/{x.ema21:.2f} | VWAP {x.vwap:.2f}\\n"
+                f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\\n"
+                f"5m candle closed {(bar + BUCKET):%H:%M}\\n"
                 f"📊 TradingView: {tradingview_url(c.underlying)}")
+            delivery_key = self.ledger.reserve_entry(s, now, message, 300)
+            if delivery_key is None:
+                self.stats["signals_duplicate_or_active"] += 1
+                continue
+            self.sent_per_bar[bar] += 1
+            self.strategy.open(s, now)
+            self.telegram.send(message, key=delivery_key)
 
     def send_exit(self, e: Exit):
         c = self.names.get(e.token)
-        self.telegram.send(f"⚪ EXIT {e.side} {c.underlying if c else e.token} @ {e.price:.2f}\n"
-                           f"Reason: {e.reason}\nFut points: {e.points:+.2f} in {e.minutes} min", ttl=1800)
+        message = (f"⚪ EXIT {e.side} {c.underlying if c else e.token} @ {e.price:.2f}\\n"
+                   f"Reason: {e.reason}\\nFut points: {e.points:+.2f} in {e.minutes} min")
+        delivery_key = self.ledger.close_trade(e.token, message, 1800)
+        if delivery_key is None:
+            delivery_key = f"exit:{e.token}:{e.side}:{e.entry:.4f}:{e.reason}"
+        self.telegram.send(message, ttl=1800, key=delivery_key)
 
     async def candle_loop(self):
         while True:
@@ -105,6 +123,7 @@ class Service:
             if now.date() != self.day:
                 self.day = now.date()
                 self.strategy.new_day()
+                self.ledger.active_trades(now.date())
                 self.sent_per_bar.clear()
                 self.pending.clear()
             self.feed.drain()  # apply queued ticks before closing a bucket
@@ -185,6 +204,7 @@ class Service:
         tokens = set(self.names)
         self.engine.retain(tokens)
         self.strategy.retain(tokens)
+        self.ledger.retain(tokens)
         self.warmed &= tokens
         self.feed.set_tokens(list(self.names))
         self.mapping_at = self.clock.now()
