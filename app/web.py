@@ -47,6 +47,13 @@ def build_app(svc) -> web.Application:
             "errors": errors,
         })
 
+    async def analytics(_):
+        try:
+            summary = await asyncio.to_thread(svc.ledger.analytics_summary)
+            return web.json_response({"ok": True, "analytics": summary})
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": type(exc).__name__}, status=503)
+
     async def self_ping(_):
         async def loop():
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as http:
@@ -66,5 +73,6 @@ def build_app(svc) -> web.Application:
     app = web.Application()
     app.cleanup_ctx.append(self_ping)
     app.add_routes([web.get("/ping", ping), web.get("/health", health),
-                    web.get("/symbols", symbols), web.get("/", ping)])
+                    web.get("/symbols", symbols), web.get("/analytics", analytics),
+                    web.get("/", ping)])
     return app
