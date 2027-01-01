@@ -19,6 +19,7 @@ from .telegram import Telegram
 log = logging.getLogger("service")
 WARMUP_DAYS = 10  # calendar days of history, enough to settle Wilder smoothing
 CANDIDATE_COLLECTION_WINDOW = timedelta(seconds=2)
+MAX_DISPATCH_LATENESS = timedelta(seconds=2)
 
 
 class Service:
@@ -48,6 +49,7 @@ class Service:
         self.retry_at: dict[str, datetime] = {}
         self.candidates: list[Signal] = []  # legacy compatibility queue
         self.candidate_batches: dict[datetime, list[Signal]] = {}
+        self.candidate_deadlines: dict[datetime, datetime] = {}
         self.sent_per_bar: Counter = Counter()
         self.stats: Counter = Counter()
         self.history_error: str | None = None
@@ -88,23 +90,33 @@ class Service:
                 self.pending.setdefault(c.token, {}).setdefault(c.start, 0)
 
     def queue_candidate(self, signal: Signal):
-        """Collect a candidate only until its own finalized candle's fixed deadline."""
+        """Collect candidates for 2s from the first finalized candidate of this candle."""
         bar = signal.snap.start
-        deadline = bar + BUCKET + CANDIDATE_COLLECTION_WINDOW
-        if self.clock.now() >= deadline:
+        now = self.clock.now()
+        # CandleEngine waits for its grace period before FINALIZED is emitted.
+        max_age = timedelta(seconds=self.cfg.grace_s + self.cfg.tick_s + 2.0)
+        if now > bar + BUCKET + max_age:
+            self.stats["signals_stale_candidate_expired"] += 1
+            return
+        deadline = self.candidate_deadlines.setdefault(
+            bar, now + CANDIDATE_COLLECTION_WINDOW)
+        if now >= deadline:
             self.stats["signals_stale_candidate_expired"] += 1
             return
         self.candidate_batches.setdefault(bar, []).append(signal)
 
     def dispatch(self):
-        """Rank candidates together per exact candle identity after its 2s window."""
+        """Rank each exact candle group after its 2s collection window."""
         now = self.clock.now()
         ready_bars = sorted(
-            bar for bar in self.candidate_batches
-            if now >= bar + BUCKET + CANDIDATE_COLLECTION_WINDOW
+            bar for bar, deadline in self.candidate_deadlines.items() if now >= deadline
         )
         for bar in ready_bars:
-            candidates = self.candidate_batches.pop(bar)
+            deadline = self.candidate_deadlines.pop(bar)
+            candidates = self.candidate_batches.pop(bar, [])
+            if now > deadline + MAX_DISPATCH_LATENESS:
+                self.stats["signals_stale_batch_expired"] += len(candidates)
+                continue
             batch = [s for s in candidates if s.snap.start == bar]
             self.stats["signals_candle_identity_mismatch"] += len(candidates) - len(batch)
             # P5 score is primary; ADX and P3 volume score break ties.
@@ -119,15 +131,15 @@ class Service:
                 c, x = self.names[s.token], s.snap
                 icon, opt = ("🟢", "CE") if s.side == "CALL" else ("🔴", "PE")
                 message = (
-                    f"{icon} {s.side} ({opt}) {c.underlying}\n"
-                    f"Fut {c.symbol}: {s.price:.2f}\nStop (fut): {s.stop:.2f}\n"
-                    f"EMA9/21 {x.ema9:.2f}/{x.ema21:.2f} | VWAP {x.vwap:.2f}\n"
-                    f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\n"
-                    f"Volume RVOL {s.relative_volume:.2f}x ({s.volume_classification})\n"
-                    f"Volume trend: {'increasing' if s.volume_increasing else 'not increasing'}\n"
-                    f"Market regime: {s.market_regime} | Efficiency {s.trend_efficiency:.2f} | EMA gap {s.ema_gap_atr:.2f} ATR\n"
-                    f"Quality score: {s.quality_score:.1f}/10\n"
-                    f"5m candle closed {(bar + BUCKET):%H:%M}\n"
+                    f"{icon} {s.side} ({opt}) {c.underlying}\\n"
+                    f"Fut {c.symbol}: {s.price:.2f}\\nStop (fut): {s.stop:.2f}\\n"
+                    f"EMA9/21 {x.ema9:.2f}/{x.ema21:.2f} | VWAP {x.vwap:.2f}\\n"
+                    f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\\n"
+                    f"Volume RVOL {s.relative_volume:.2f}x ({s.volume_classification})\\n"
+                    f"Volume trend: {'increasing' if s.volume_increasing else 'not increasing'}\\n"
+                    f"Market regime: {s.market_regime} | Efficiency {s.trend_efficiency:.2f} | EMA gap {s.ema_gap_atr:.2f} ATR\\n"
+                    f"Quality score: {s.quality_score:.1f}/10\\n"
+                    f"5m candle closed {(bar + BUCKET):%H:%M}\\n"
                     f"📊 TradingView: {tradingview_url(c.underlying)}")
                 delivery_key = self.ledger.reserve_entry(s, now, message, 300, symbol=c.underlying)
                 if delivery_key is None:
@@ -163,6 +175,7 @@ class Service:
                 self.sent_per_bar.clear()
                 self.pending.clear()
                 self.candidate_batches.clear()
+                self.candidate_deadlines.clear()
                 self.candidates.clear()
             self.feed.drain()  # apply queued ticks before closing a bucket
             self.on_candles(self.engine.flush(now, self.feed.last_packet * 1000))
