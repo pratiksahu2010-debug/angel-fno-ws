@@ -49,6 +49,7 @@ class Service:
         self.retry_at: dict[str, datetime] = {}
         self.candidate_batches: dict[datetime, list[Signal]] = {}
         self.candidate_deadlines: dict[datetime, datetime] = {}
+        self.sealed_candidate_bars: set[datetime] = set()
         self.sent_per_bar: Counter = Counter()
         self.stats: Counter = Counter()
         self.history_error: str | None = None
@@ -92,6 +93,10 @@ class Service:
         """Collect candidates for 2s from the first finalized candidate of this candle."""
         bar = signal.snap.start
         now = self.clock.now()
+        # A completed batch is immutable; late arrivals cannot reopen it.
+        if bar in self.sealed_candidate_bars:
+            self.stats["signals_stale_candidate_expired"] += 1
+            return
         # CandleEngine waits for its grace period before FINALIZED is emitted.
         max_age = timedelta(seconds=self.cfg.grace_s + self.cfg.tick_s + 2.0)
         if now > bar + BUCKET + max_age:
@@ -113,6 +118,7 @@ class Service:
         for bar in ready_bars:
             deadline = self.candidate_deadlines.pop(bar)
             candidates = self.candidate_batches.pop(bar, [])
+            self.sealed_candidate_bars.add(bar)
             if now > deadline + MAX_DISPATCH_LATENESS:
                 self.stats["signals_stale_batch_expired"] += len(candidates)
                 continue
@@ -175,6 +181,7 @@ class Service:
                 self.pending.clear()
                 self.candidate_batches.clear()
                 self.candidate_deadlines.clear()
+                self.sealed_candidate_bars.clear()
             self.feed.drain()  # apply queued ticks before closing a bucket
             self.on_candles(self.engine.flush(now, self.feed.last_packet * 1000))
             self.dispatch()
