@@ -25,7 +25,7 @@ class SignalLedger:
                 raise ValueError("DATABASE_URL must be a PostgreSQL connection URL")
             self.pool = ConnectionPool(conninfo=database_url, min_size=1, max_size=3,
                                        timeout=8, max_waiting=10, open=True,
-                                       kwargs={"autocommit": True, "connect_timeout": 8,
+                                       kwargs={"autocommit": True, "connect_timeout": 8, "row_factory": __import__("psycopg").rows.dict_row,
                                                "application_name": "angel-fno-ws"})
             self._init_postgres()
         else:
@@ -214,6 +214,18 @@ class _SQLiteContext:
     def __init__(self, db):
         self.db=db
     def __enter__(self):
-        return self.db
+        return self
     def __exit__(self, typ, value, tb):
         return False
+    def __getattr__(self, name):
+        return getattr(self.db, name)
+    class _Transaction:
+        def __init__(self, db):
+            self.db=db
+        def __enter__(self):
+            self.db.execute("BEGIN IMMEDIATE")
+        def __exit__(self, typ, value, tb):
+            self.db.execute("ROLLBACK" if typ else "COMMIT")
+            return False
+    def transaction(self):
+        return self._Transaction(self.db)
