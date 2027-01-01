@@ -42,6 +42,9 @@ class Config:
     adx_min: float = 20.0
     max_extension_atr: float = 1.2
     stop_atr: float = 1.5
+    stop_swing_lookback: int = 5
+    stop_swing_buffer_atr: float = 0.1
+    max_stop_atr: float = 2.5
     trail_atr: float = 2.0
     time_stop_min: int = 60
     cooldown_min: int = 30
