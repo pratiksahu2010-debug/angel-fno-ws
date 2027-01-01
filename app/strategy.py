@@ -93,7 +93,8 @@ def setup(s: Snap | None, cfg) -> str | None:
 def entry_candle_quality(s: Snap | None, side: str, cfg) -> str | None:
     """Return a rejection reason, or None when a closed entry candle passes P2.
 
-    Ratios are measured against the candle's complete high-low range. CALLs need
+    Body and close-position ratios use the full high-low range; wick size is compared
+    with the real body. CALLs need
     a bullish body, limited upper (counter-trend) wick, and a close near the high.
     PUTs use the exact mirror image. Invalid or incomplete OHLC fails closed.
     """
@@ -127,7 +128,7 @@ def entry_candle_quality(s: Snap | None, side: str, cfg) -> str | None:
             return "wrong_direction"
         opposing_wick_ratio = (h - c) / abs(c - o)
         close_position = (c - low) / candle_range
-        if opposing_wick_ratio > cfg.entry_max_opposing_wick_ratio:
+        if opposing_wick_ratio > cfg.entry_max_opposing_wick_to_body:
             return "opposing_wick"
         if close_position < cfg.entry_close_position:
             return "close_position"
