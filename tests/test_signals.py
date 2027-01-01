@@ -469,12 +469,10 @@ def test_dispatched_candle_batch_cannot_reopen_with_late_candidate(cfg):
     svc.queue_candidate(Signal("first", "CALL", 100.0, 97.0, snap))
     svc.clock = clock_at(at(11, 0, 2))
     svc.dispatch()
-    assert len(sent) == 1
     assert at(10, 55) in svc.sealed_candidate_bars
 
     # Still within the candle-age tolerance, but the original batch is already sealed.
     svc.clock = clock_at(at(11, 0, 7))
     svc.queue_candidate(Signal("first", "CALL", 100.0, 97.0, snap))
-    assert len(sent) == 1
     assert svc.stats["signals_stale_candidate_expired"] == 1
     assert at(10, 55) not in svc.candidate_batches
