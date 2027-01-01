@@ -30,11 +30,8 @@ class Service:
         self.broker = broker or Broker(cfg, self.clock)
         self.engine = CandleEngine(self.cal, cfg.grace_s)
         self.strategy = Strategy(cfg)
-        self.ledger = SignalLedger(cfg.ledger_path)
-        for row in self.ledger.active_trades(self.clock.now().date()):
-            self.strategy.trades[row["token"]] = Trade(
-                row["side"], row["entry"], row["stop"],
-                datetime.fromisoformat(row["opened_at"]), datetime.fromisoformat(row["bar_start"]))
+        self.ledger = SignalLedger(cfg.ledger_path, cfg.database_url)
+        self.db_error: str | None = None
         self.telegram = telegram or Telegram(cfg.telegram_bot_token, cfg.telegram_chat_id, self.health_text, ledger=self.ledger)
         self.feed = Feed(cfg, self.broker, self.clock, self.cal, self.engine,
                          self.on_candles, self.event, ws_url)
@@ -72,20 +69,33 @@ class Service:
         newest = max(s for s, _ in items)
         prior_trade = self.strategy.trades.get(token)
         prior_stop = prior_trade.stop if prior_trade else None
+        before = self.strategy.stats.copy()
         result = self.strategy.add(token, items, self.clock.now(), self.eligible(token, newest))
         if live:
             state = self.evaluation.setdefault(token, {"count": 0})
             state["count"] += 1
             state["bar_start"] = newest.isoformat()
             state["evaluated_at"] = self.clock.now().isoformat()
+            delta = {k: self.strategy.stats[k] - before[k] for k in self.strategy.stats
+                     if self.strategy.stats[k] > before[k]}
+            reason = ", ".join(f"{k}:{v}" for k, v in delta.items()) or (
+                "signal_accepted" if isinstance(result, Signal) else "no_signal_or_setup_not_ready")
+            contract = self.names.get(token)
+            asyncio.create_task(self._persist_evaluation(
+                contract.underlying if contract else token, token, newest.isoformat(),
+                self.clock.now().isoformat(), "signal" if isinstance(result, Signal) else
+                "exit" if result else "evaluated", reason,
+                result.quality_score if isinstance(result, Signal) else None,
+                result.snap.adx if isinstance(result, Signal) else None,
+                result.relative_volume if isinstance(result, Signal) else None))
         if isinstance(result, Signal):
             self.queue_candidate(result)
         elif result:
-            self.send_exit(result)
+            asyncio.create_task(self._send_exit(result))
         else:
             active = self.strategy.trades.get(token)
             if active and prior_stop is not None and active.stop != prior_stop:
-                self.ledger.update_stop(token, active.side, active.stop)
+                asyncio.create_task(self._persist_stop(token, active.side, active.stop))
 
     def on_candles(self, candles):
         for c in candles:
@@ -115,7 +125,25 @@ class Service:
             return
         self.candidate_batches.setdefault(bar, []).append(signal)
 
-    def dispatch(self):
+    async def _db_call(self, method, *args):
+        try:
+            result = await asyncio.to_thread(method, *args)
+            self.db_error = None
+            return result
+        except Exception as exc:
+            self.db_error = f"{type(exc).__name__}: {exc}"
+            log.exception("database operation failed")
+            return None
+
+    async def _persist_evaluation(self, *args):
+        await self._db_call(self.ledger.record_evaluation, *args)
+
+    async def _persist_stop(self, *args):
+        result = await self._db_call(self.ledger.update_stop, *args)
+        if result is False:
+            self.db_error = self.db_error or "trailing stop update was not persisted"
+
+    async def dispatch(self):
         """Rank each exact candle group after its 2s collection window."""
         now = self.clock.now()
         ready_bars = sorted(
@@ -152,7 +180,15 @@ class Service:
                     f"Quality score: {s.quality_score:.1f}/10\n"
                     f"5m candle closed {(bar + BUCKET):%H:%M}\n"
                     f"📊 TradingView: {tradingview_url(c.underlying)}")
-                delivery_key = self.ledger.reserve_entry(s, now, message, 300, symbol=c.underlying)
+                try:
+                    delivery_key = await asyncio.to_thread(
+                        self.ledger.reserve_entry, s, now, message, 300, c.underlying)
+                    self.db_error = None
+                except Exception as exc:
+                    self.db_error = f"{type(exc).__name__}: {exc}"
+                    self.stats["signals_database_blocked"] += 1
+                    log.exception("entry reservation failed; refusing new entry")
+                    continue
                 if delivery_key is None:
                     self.stats["signals_duplicate_or_active"] += 1
                     continue
@@ -160,7 +196,7 @@ class Service:
                 self.strategy.open(s, now)
                 self.telegram.send(message, key=delivery_key)
 
-    def send_exit(self, e: Exit):
+    async def _send_exit(self, e: Exit):
         c = self.names.get(e.token)
         message = (f"⚪ EXIT {e.side} {c.underlying if c else e.token} @ {e.price:.2f}\n"
                    f"Reason: {e.reason}\n")
@@ -171,7 +207,14 @@ class Service:
         message += (f"Exit source: {e.exit_source}\n"
                     f"Fut points: {e.points:+.2f} in {e.minutes} min\n"
                     "Price is observed/estimated, not a confirmed broker fill.")
-        delivery_key = self.ledger.close_trade(e.token, message, 1800)
+        try:
+            delivery_key = await asyncio.to_thread(self.ledger.close_trade, e.token, message, 1800)
+            self.db_error = None
+        except Exception as exc:
+            self.db_error = f"{type(exc).__name__}: {exc}"
+            log.exception("exit persistence failed; sending best-effort Telegram alert")
+            self.telegram.send(message, ttl=1800)
+            return
         if delivery_key is None:
             delivery_key = f"exit:{e.token}:{e.side}:{e.entry:.4f}:{e.reason}"
         self.telegram.send(message, ttl=1800, key=delivery_key)
@@ -182,7 +225,7 @@ class Service:
             if now.date() != self.day:
                 self.day = now.date()
                 self.strategy.new_day()
-                self.ledger.active_trades(now.date())
+                await asyncio.to_thread(self.ledger.active_trades, now.date())
                 self.sent_per_bar.clear()
                 self.pending.clear()
                 self.candidate_batches.clear()
@@ -190,13 +233,13 @@ class Service:
                 self.sealed_candidate_bars.clear()
             self.feed.drain()  # apply queued ticks before closing a bucket
             self.on_candles(self.engine.flush(now, self.feed.last_packet * 1000))
-            self.dispatch()
+            await self.dispatch()
             if self.feed.in_session():
                 for token in list(self.strategy.trades):
                     sub = self.feed.subs.get(token)
                     if sub and sub.ltp and sub.received:
                         if e := self.strategy.on_price(token, sub.ltp / 100, now):
-                            self.send_exit(e)
+                            asyncio.create_task(self._send_exit(e))
             await asyncio.sleep(self.cfg.tick_s)
 
     # ---- history: warm-up and repair --------------------------------------
@@ -266,7 +309,7 @@ class Service:
         tokens = set(self.names)
         self.engine.retain(tokens)
         self.strategy.retain(tokens)
-        self.ledger.retain(tokens)
+        await asyncio.to_thread(self.ledger.retain, tokens)
         self.warmed &= tokens
         self.feed.set_tokens(list(self.names))
         self.mapping_at = self.clock.now()
@@ -311,6 +354,8 @@ class Service:
                 out.append(f"no fresh ticks ({len(names)}): {', '.join(names[:10])}")
         if self.telegram.error:
             out.append(f"telegram: {self.telegram.error}")
+        if self.db_error:
+            out.append(f"database: {self.db_error}")
         if self.stats["worker_restarts"]:
             out.append(f"worker restarts: {self.stats['worker_restarts']}")
         return out
@@ -423,6 +468,18 @@ class Service:
             self.config_errors.append(str(e))
         if self.config_errors:
             log.error("not starting: %s", self.config_errors)
+        try:
+            await asyncio.to_thread(self.ledger.ping)
+            rows = await asyncio.to_thread(self.ledger.active_trades, self.clock.now().date())
+            for row in rows:
+                self.strategy.trades[row["token"]] = Trade(
+                    row["side"], row["entry"], row["stop"],
+                    datetime.fromisoformat(row["opened_at"]), datetime.fromisoformat(row["bar_start"]))
+            self.db_error = None
+        except Exception as exc:
+            self.db_error = f"{type(exc).__name__}: {exc}"
+            self.config_errors.append("database unavailable at startup: " + self.db_error)
+            log.exception("database startup check failed; refusing to start strategy")
         await self.broker.start()
         jobs = [("telegram", self.telegram.run)]
         if not self.config_errors:
@@ -437,3 +494,4 @@ class Service:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             await self.broker.close()
+            await asyncio.to_thread(self.ledger.close)
