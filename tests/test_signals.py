@@ -36,7 +36,7 @@ def test_correction_replays_series(cfg):
 
 
 def test_signal_then_exit(cfg):
-    cfg.min_bars, cfg.max_extension_atr = 30, 10
+    cfg.min_bars, cfg.max_extension_atr, cfg.max_stop_atr = 30, 10, 10
     st, events = Strategy(cfg), []
     p = 1000.0
     for i in range(70):
