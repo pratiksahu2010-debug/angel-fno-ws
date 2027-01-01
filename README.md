@@ -43,7 +43,7 @@ primary dispatch rank; volume score breaks ADX ties. Missing/invalid baseline vo
 closed rather than being treated as zero. Configure with `VOLUME_LOOKBACK_BARS`,
 `VOLUME_MIN_RELATIVE`, `VOLUME_GOOD_RELATIVE`, `VOLUME_STRONG_RELATIVE`, and
 `VOLUME_VERY_HIGH_RELATIVE`.
-Entries 09:30-14:45, max 5 per candle (highest ADX first).
+Entries 09:30-14:45, max 5 per candle. After the first eligible candidate from a finalized 5-minute candle arrives, the bot collects more candidates with that exact candle identity for a fixed 2-second window, then ranks the group by P5 quality score (ADX and P3 volume score break ties). Candidates arriving after the batch deadline expire; old candidates and different candle identities are never mixed. This only improves selection within the alert cap and does not change signal qualification or guarantee better trades.
 
 Exit: hybrid ATR/swing stop (checked on every tick), trailing 2 ATR, close across EMA21, EMA or DI cross back,
 no profit after 60 min, or 15:15. Prices are **futures** prices; choose the option strike yourself.
@@ -91,3 +91,6 @@ a setup or changes P1-P4 entry/exit eligibility. Maximum component weights: tren
 2.5, entry candle quality 2.0, relative volume 1.5, market regime 1.5, EMA9 entry extension
 1.0, and stop distance 1.5. ADX and P3 volume score break equal-score ties. Telegram shows
 the score out of 10. The score is a ranking heuristic, not a probability of profit.
+
+
+P6 dispatch batching uses a fixed 2-second collection window starting when the first eligible candidate for a finalized candle arrives (the candle engine has its own finalization grace period). Candidates are grouped by the exact 5-minute candle start, ranked only within that group, and dispatched once the window ends. Candidates arriving at or after the batch deadline are counted as stale and discarded; old candidates are also expired, and a late candidate cannot reopen a batch or be mixed into a later candle. Dispatch batches more than 2 seconds overdue are discarded. The existing per-candle alert cap, active-trade guard, and ledger deduplication remain in force.

@@ -18,6 +18,8 @@ from .telegram import Telegram
 
 log = logging.getLogger("service")
 WARMUP_DAYS = 10  # calendar days of history, enough to settle Wilder smoothing
+CANDIDATE_COLLECTION_WINDOW = timedelta(seconds=2)
+MAX_DISPATCH_LATENESS = timedelta(seconds=2)
 
 
 class Service:
@@ -45,7 +47,9 @@ class Service:
         self.warmed: set[str] = set()
         self.pending: dict[str, dict] = {}  # token -> {bar start: attempts}
         self.retry_at: dict[str, datetime] = {}
-        self.candidates: list[Signal] = []
+        self.candidate_batches: dict[datetime, list[Signal]] = {}
+        self.candidate_deadlines: dict[datetime, datetime] = {}
+        self.sealed_candidate_bars: set[datetime] = set()
         self.sent_per_bar: Counter = Counter()
         self.stats: Counter = Counter()
         self.history_error: str | None = None
@@ -69,7 +73,7 @@ class Service:
         prior_stop = prior_trade.stop if prior_trade else None
         result = self.strategy.add(token, items, self.clock.now(), self.eligible(token, newest))
         if isinstance(result, Signal):
-            self.candidates.append(result)
+            self.queue_candidate(result)
         elif result:
             self.send_exit(result)
         else:
@@ -85,41 +89,70 @@ class Service:
             elif c.state == REPAIR_PENDING:
                 self.pending.setdefault(c.token, {}).setdefault(c.start, 0)
 
-    def dispatch(self):
-        """Dispatch once per finalized-candle identity without suppressing later setups."""
-        # P5 composite score ranks valid setups; ADX and P3 volume break ties.
-        batch, self.candidates = sorted(
-            self.candidates,
-            key=lambda s: (-s.quality_score, -s.snap.adx, -s.volume_score)), []
+    def queue_candidate(self, signal: Signal):
+        """Collect candidates for 2s from the first finalized candidate of this candle."""
+        bar = signal.snap.start
         now = self.clock.now()
-        for s in batch:
-            bar = s.snap.start
-            if self.sent_per_bar[bar] >= self.cfg.max_signals_per_bar:
-                self.stats["signals_capped"] += 1
+        # A completed batch is immutable; late arrivals cannot reopen it.
+        if bar in self.sealed_candidate_bars:
+            self.stats["signals_stale_candidate_expired"] += 1
+            return
+        # CandleEngine waits for its grace period before FINALIZED is emitted.
+        max_age = timedelta(seconds=self.cfg.grace_s + self.cfg.tick_s + 2.0)
+        if now > bar + BUCKET + max_age:
+            self.stats["signals_stale_candidate_expired"] += 1
+            return
+        deadline = self.candidate_deadlines.setdefault(
+            bar, now + CANDIDATE_COLLECTION_WINDOW)
+        if now >= deadline:
+            self.stats["signals_stale_candidate_expired"] += 1
+            return
+        self.candidate_batches.setdefault(bar, []).append(signal)
+
+    def dispatch(self):
+        """Rank each exact candle group after its 2s collection window."""
+        now = self.clock.now()
+        ready_bars = sorted(
+            bar for bar, deadline in self.candidate_deadlines.items() if now >= deadline
+        )
+        for bar in ready_bars:
+            deadline = self.candidate_deadlines.pop(bar)
+            candidates = self.candidate_batches.pop(bar, [])
+            self.sealed_candidate_bars.add(bar)
+            if now > deadline + MAX_DISPATCH_LATENESS:
+                self.stats["signals_stale_batch_expired"] += len(candidates)
                 continue
-            if s.token in self.strategy.trades:
-                self.stats["signals_active_trade_blocked"] += 1
-                continue
-            c, x = self.names[s.token], s.snap
-            icon, opt = ("🟢", "CE") if s.side == "CALL" else ("🔴", "PE")
-            message = (
-                f"{icon} {s.side} ({opt}) {c.underlying}\n"
-                f"Fut {c.symbol}: {s.price:.2f}\nStop (fut): {s.stop:.2f}\n"
-                f"EMA9/21 {x.ema9:.2f}/{x.ema21:.2f} | VWAP {x.vwap:.2f}\n"
-                f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\n"
-                f"Volume RVOL {s.relative_volume:.2f}x ({s.volume_classification})\n"
-                f"Volume trend: {'increasing' if s.volume_increasing else 'not increasing'}\n"
-                f"Market regime: {s.market_regime} | Efficiency {s.trend_efficiency:.2f} | EMA gap {s.ema_gap_atr:.2f} ATR\n"
-                f"Quality score: {s.quality_score:.1f}/10\n"
-                f"5m candle closed {(bar + BUCKET):%H:%M}\n"
-                f"📊 TradingView: {tradingview_url(c.underlying)}")
-            delivery_key = self.ledger.reserve_entry(s, now, message, 300, symbol=c.underlying)
-            if delivery_key is None:
-                self.stats["signals_duplicate_or_active"] += 1
-                continue
-            self.sent_per_bar[bar] += 1
-            self.strategy.open(s, now)
-            self.telegram.send(message, key=delivery_key)
+            batch = [s for s in candidates if s.snap.start == bar]
+            self.stats["signals_candle_identity_mismatch"] += len(candidates) - len(batch)
+            # P5 score is primary; ADX and P3 volume score break ties.
+            batch.sort(key=lambda s: (-s.quality_score, -s.snap.adx, -s.volume_score))
+            for s in batch:
+                if self.sent_per_bar[bar] >= self.cfg.max_signals_per_bar:
+                    self.stats["signals_capped"] += 1
+                    continue
+                if s.token in self.strategy.trades:
+                    self.stats["signals_active_trade_blocked"] += 1
+                    continue
+                c, x = self.names[s.token], s.snap
+                icon, opt = ("🟢", "CE") if s.side == "CALL" else ("🔴", "PE")
+                message = (
+                    f"{icon} {s.side} ({opt}) {c.underlying}\n"
+                    f"Fut {c.symbol}: {s.price:.2f}\nStop (fut): {s.stop:.2f}\n"
+                    f"EMA9/21 {x.ema9:.2f}/{x.ema21:.2f} | VWAP {x.vwap:.2f}\n"
+                    f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\n"
+                    f"Volume RVOL {s.relative_volume:.2f}x ({s.volume_classification})\n"
+                    f"Volume trend: {'increasing' if s.volume_increasing else 'not increasing'}\n"
+                    f"Market regime: {s.market_regime} | Efficiency {s.trend_efficiency:.2f} | EMA gap {s.ema_gap_atr:.2f} ATR\n"
+                    f"Quality score: {s.quality_score:.1f}/10\n"
+                    f"5m candle closed {(bar + BUCKET):%H:%M}\n"
+                    f"📊 TradingView: {tradingview_url(c.underlying)}")
+                delivery_key = self.ledger.reserve_entry(s, now, message, 300, symbol=c.underlying)
+                if delivery_key is None:
+                    self.stats["signals_duplicate_or_active"] += 1
+                    continue
+                self.sent_per_bar[bar] += 1
+                self.strategy.open(s, now)
+                self.telegram.send(message, key=delivery_key)
 
     def send_exit(self, e: Exit):
         c = self.names.get(e.token)
@@ -146,6 +179,9 @@ class Service:
                 self.ledger.active_trades(now.date())
                 self.sent_per_bar.clear()
                 self.pending.clear()
+                self.candidate_batches.clear()
+                self.candidate_deadlines.clear()
+                self.sealed_candidate_bars.clear()
             self.feed.drain()  # apply queued ticks before closing a bucket
             self.on_candles(self.engine.flush(now, self.feed.last_packet * 1000))
             self.dispatch()

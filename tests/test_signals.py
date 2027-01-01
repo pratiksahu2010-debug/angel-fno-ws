@@ -153,13 +153,14 @@ def test_dispatch_caps_and_formats(cfg):
     for i in range(8):
         tok = str(i)
         svc.names[tok] = Contract(f"U{i}", tok, f"U{i}FUT", "NFO", at(10, 0).date(), 1, 0.05)
-        svc.candidates.append(Signal(tok, "CALL", 100.0, 97.0, snap))
+        svc.queue_candidate(Signal(tok, "CALL", 100.0, 97.0, snap))
+    svc.clock = clock_at(at(11, 0, 3))  # 2s window from first candidate arrival
     svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar and "CALL (CE)" in sent[0]
     assert "RVOL 1.00x (normal)" in sent[0]
     assert "https://www.tradingview.com/chart/?symbol=NSE%3AU0" in sent[0]
     # Replayed candidate on the same finalized candle is suppressed.
-    svc.candidates.append(Signal("0", "CALL", 100.0, 97.0, snap))
+    svc.queue_candidate(Signal("0", "CALL", 100.0, 97.0, snap))
     svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar
     svc.send_exit(svc.strategy.on_price("0", 96.0, at(11, 1)))
@@ -170,7 +171,9 @@ def test_dispatch_caps_and_formats(cfg):
     assert "not a confirmed broker fill" in sent[-1]
     # A later candle is a new setup identity and is not blocked after the prior trade closes.
     later = Snap(at(11, 0), 101, 102, 100, 101, 100, 100, 61, 2, 31, 10, 26, 201)
-    svc.candidates.append(Signal("0", "CALL", 101.0, 98.0, later))
+    svc.clock = clock_at(at(11, 5, 1))
+    svc.queue_candidate(Signal("0", "CALL", 101.0, 98.0, later))
+    svc.clock = clock_at(at(11, 5, 4))
     svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar + 2  # five entries, one exit, one later entry
 
@@ -382,3 +385,95 @@ def test_p5_mixed_setup_scores_below_strong_setup_but_remains_valid():
         RegimeAssessment("mixed", 0.25, 0.1))
     assert 0 <= mixed_score <= 10
     assert strong_score > mixed_score
+
+
+
+def test_dispatch_waits_two_seconds_and_ranks_all_same_candle_candidates(cfg):
+    sent = []
+
+    class Tg:
+        error = None
+
+        def send(self, text, ttl=300, key=None):
+            sent.append(text)
+
+    svc = Service(cfg, clock=clock_at(at(11, 0, 1)), telegram=Tg())
+    snap = Snap(at(10, 55), 100, 101, 99, 100, 99, 99, 60, 2, 30, 10, 25, 200)
+    for i, score in enumerate((4.0, 9.5, 6.0, 8.0, 3.0, 7.0, 5.0)):
+        token = str(i)
+        svc.names[token] = Contract(f"U{i}", token, f"U{i}FUT", "NFO", at(10, 0).date(), 1, 0.05)
+        svc.queue_candidate(Signal(token, "CALL", 100.0, 97.0, snap, quality_score=score))
+
+    svc.dispatch()
+    assert sent == []
+    svc.clock = clock_at(at(11, 0, 4))
+    svc.dispatch()
+    assert len(sent) == cfg.max_signals_per_bar
+    assert "U1" in sent[0]
+    assert "U3" in sent[1]
+    assert "U5" in sent[2]
+    assert svc.stats["signals_capped"] == 2
+
+
+def test_dispatch_expires_late_candidates_and_keeps_candle_groups_separate(cfg):
+    sent = []
+
+    class Tg:
+        error = None
+
+        def send(self, text, ttl=300, key=None):
+            sent.append(text)
+
+    svc = Service(cfg, clock=clock_at(at(11, 0, 3)), telegram=Tg())
+    closed = Snap(at(10, 55), 100, 101, 99, 100, 99, 99, 60, 2, 30, 10, 25, 200)
+    svc.queue_candidate(Signal("late", "CALL", 100.0, 97.0, closed))
+    assert svc.stats["signals_stale_candidate_expired"] == 1
+    assert not svc.candidate_batches
+
+    next_snap = Snap(at(11, 0), 101, 102, 100, 101, 100, 100, 61, 2, 31, 10, 26, 201)
+    svc.names["next"] = Contract("NEXT", "next", "NEXTFUT", "NFO", at(10, 0).date(), 1, 0.05)
+    svc.clock = clock_at(at(11, 5, 1))
+    svc.queue_candidate(Signal("next", "CALL", 101.0, 98.0, next_snap, quality_score=8.0))
+    svc.dispatch()
+    assert sent == []
+    assert at(11, 0) in svc.candidate_batches
+    svc.clock = clock_at(at(11, 5, 4))
+    svc.dispatch()
+    assert len(sent) == 1 and "NEXT" in sent[0]
+
+    # A candidate cannot be dispatched under a different candle's identity.
+    wrong = Snap(at(11, 5), 102, 103, 101, 102, 101, 101, 62, 2, 32, 10, 27, 202)
+    svc.candidate_batches[at(11, 0)] = [
+        Signal("wrong", "CALL", 102.0, 99.0, wrong)
+    ]
+    svc.candidate_deadlines[at(11, 0)] = svc.clock.now()
+    svc.dispatch()
+    assert svc.stats["signals_candle_identity_mismatch"] == 1
+
+
+
+def test_dispatched_candle_batch_cannot_reopen_with_late_candidate(cfg):
+    sent = []
+
+    class Tg:
+        error = None
+
+        def send(self, text, ttl=300, key=None):
+            sent.append(text)
+
+    cfg.grace_s = 5.0
+    svc = Service(cfg, clock=clock_at(at(11, 0, 0)), telegram=Tg())
+    snap = Snap(at(10, 55), 100, 101, 99, 100, 99, 99, 60, 2, 30, 10, 25, 200)
+    svc.names["first"] = Contract("FIRST", "first", "FIRSTFUT", "NFO", at(10, 0).date(), 1, 0.05)
+    candidate = Signal("first", "CALL", 100.0, 97.0, snap)
+    svc.candidate_batches[snap.start] = [candidate]
+    svc.candidate_deadlines[snap.start] = at(11, 0, 2)
+    svc.clock = clock_at(at(11, 0, 3))
+    svc.dispatch()
+    assert at(10, 55) in svc.sealed_candidate_bars
+
+    # Still within the candle-age tolerance, but the original batch is already sealed.
+    svc.clock = clock_at(at(11, 0, 7))
+    svc.queue_candidate(Signal("first", "CALL", 100.0, 97.0, snap))
+    assert svc.stats["signals_stale_candidate_expired"] == 1
+    assert at(10, 55) not in svc.candidate_batches
