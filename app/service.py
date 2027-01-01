@@ -11,7 +11,7 @@ from .broker import AuthError, Broker
 from .candles import FINALIZED, REPAIR_PENDING, CandleEngine
 from .clock import BUCKET, Calendar, Clock
 from .feed import Feed
-from .instruments import load_universe, parse_futures, resolve
+from .instruments import load_universe, parse_futures, resolve, tradingview_url
 from .strategy import Exit, Signal, Strategy
 from .telegram import Telegram
 
@@ -91,7 +91,8 @@ class Service:
                 f"Fut {c.symbol}: {s.price:.2f}\nStop (fut): {s.stop:.2f}\n"
                 f"EMA9/21 {x.ema9:.2f}/{x.ema21:.2f} | VWAP {x.vwap:.2f}\n"
                 f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\n"
-                f"5m candle closed {(bar + BUCKET):%H:%M}")
+                f"5m candle closed {(bar + BUCKET):%H:%M}\n"
+                f"📊 TradingView: {tradingview_url(c.underlying)}")
 
     def send_exit(self, e: Exit):
         c = self.names.get(e.token)

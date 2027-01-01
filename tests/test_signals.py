@@ -99,5 +99,6 @@ def test_dispatch_caps_and_formats(cfg):
         svc.candidates.append(Signal(tok, "CALL", 100.0, 97.0, snap))
     svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar and "CALL (CE)" in sent[0]
+    assert "https://www.tradingview.com/chart/?symbol=NSE%3AU0" in sent[0]
     svc.send_exit(svc.strategy.on_price("0", 96.0, at(11, 1)))
     assert "EXIT CALL" in sent[-1]
