@@ -57,7 +57,7 @@ async def test_history_to_telegram_and_health(cfg):
     class Tg:
         error = None
 
-        def send(self, text, ttl=300):
+        def send(self, text, ttl=300, key=None):
             sent.append(text)
 
     rows = {s: tuple(int(v * 100) for v in b[:4]) + (b[4],) for s, b in bars(30, 2)}
@@ -100,5 +100,14 @@ def test_dispatch_caps_and_formats(cfg):
     svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar and "CALL (CE)" in sent[0]
     assert "https://www.tradingview.com/chart/?symbol=NSE%3AU0" in sent[0]
+    # Replayed candidate on the same finalized candle is suppressed.
+    svc.candidates.append(Signal("0", "CALL", 100.0, 97.0, snap))
+    svc.dispatch()
+    assert len(sent) == cfg.max_signals_per_bar
     svc.send_exit(svc.strategy.on_price("0", 96.0, at(11, 1)))
     assert "EXIT CALL" in sent[-1]
+    # A later candle is a new setup identity and is not blocked after the prior trade closes.
+    later = Snap(at(11, 0), 101, 102, 100, 101, 100, 100, 61, 2, 31, 10, 26, 201)
+    svc.candidates.append(Signal("0", "CALL", 101.0, 98.0, later))
+    svc.dispatch()
+    assert len(sent) == cfg.max_signals_per_bar + 1
