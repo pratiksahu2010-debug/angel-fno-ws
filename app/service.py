@@ -56,6 +56,11 @@ class Service:
 
     def event(self, kind: str, detail: str):
         log.info("%s: %s", kind, detail)
+        try:
+            asyncio.get_running_loop().create_task(
+                self._db_call(self.ledger.record_health_event, "feed", kind, detail))
+        except RuntimeError:
+            pass
 
     # ---- data flow -------------------------------------------------------
     def eligible(self, token: str, start: datetime) -> bool:
@@ -208,7 +213,9 @@ class Service:
                     f"Fut points: {e.points:+.2f} in {e.minutes} min\n"
                     "Price is observed/estimated, not a confirmed broker fill.")
         try:
-            delivery_key = await asyncio.to_thread(self.ledger.close_trade, e.token, message, 1800)
+            delivery_key = await asyncio.to_thread(
+                self.ledger.close_trade, e.token, message, 1800, e.price, e.reason,
+                self.clock.now().isoformat(), e.points, e.minutes)
             self.db_error = None
         except Exception as exc:
             self.db_error = f"{type(exc).__name__}: {exc}"
