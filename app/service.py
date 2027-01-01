@@ -108,6 +108,7 @@ class Service:
                 f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\n"
                 f"Volume RVOL {s.relative_volume:.2f}x ({s.volume_classification})\n"
                 f"Volume trend: {'increasing' if s.volume_increasing else 'not increasing'}\n"
+                f"Market regime: {s.market_regime} | Efficiency {s.trend_efficiency:.2f} | EMA gap {s.ema_gap_atr:.2f} ATR\n"
                 f"5m candle closed {(bar + BUCKET):%H:%M}\n"
                 f"📊 TradingView: {tradingview_url(c.underlying)}")
             delivery_key = self.ledger.reserve_entry(s, now, message, 300, symbol=c.underlying)
