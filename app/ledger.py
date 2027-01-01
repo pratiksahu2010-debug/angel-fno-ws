@@ -2,9 +2,9 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from datetime import date, datetime
 from pathlib import Path
-import time
 
 
 class SignalLedger:
