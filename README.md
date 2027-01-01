@@ -83,3 +83,11 @@ a trending classification is informational and requires efficiency >= 0.35 and E
 alerts show the regime measurements. Configure with `REGIME_LOOKBACK_BARS`,
 `REGIME_SIDEWAYS_EFFICIENCY_MAX`, `REGIME_SIDEWAYS_EMA_GAP_ATR_MAX`,
 `REGIME_TRENDING_EFFICIENCY_MIN`, and `REGIME_TRENDING_EMA_GAP_ATR_MIN`.
+
+
+P5 assigns each already-valid entry a transparent 0-10 quality score and uses it as the
+primary dispatch priority when the per-candle signal cap is reached. The score never rejects
+a setup or changes P1-P4 entry/exit eligibility. Maximum component weights: trend strength
+2.5, entry candle quality 2.0, relative volume 1.5, market regime 1.5, EMA9 entry extension
+1.0, and stop distance 1.5. ADX and P3 volume score break equal-score ties. Telegram shows
+the score out of 10. The score is a ranking heuristic, not a probability of profit.
