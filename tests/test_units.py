@@ -157,3 +157,19 @@ def test_p2_thresholds_load_from_environment():
     assert cfg.entry_min_body_ratio == 0.6
     assert cfg.entry_max_opposing_wick_to_body == 0.4
     assert cfg.entry_close_position == 0.8
+
+
+
+def test_p3_volume_thresholds_load_from_environment():
+    cfg = Config.from_env({
+        "VOLUME_LOOKBACK_BARS": "20",
+        "VOLUME_MIN_RELATIVE": "0.7",
+        "VOLUME_GOOD_RELATIVE": "1.3",
+        "VOLUME_STRONG_RELATIVE": "1.5",
+        "VOLUME_VERY_HIGH_RELATIVE": "2.0",
+    })
+    assert cfg.volume_lookback_bars == 20
+    assert cfg.volume_min_relative == 0.7
+    assert cfg.volume_good_relative == 1.3
+    assert cfg.volume_strong_relative == 1.5
+    assert cfg.volume_very_high_relative == 2.0

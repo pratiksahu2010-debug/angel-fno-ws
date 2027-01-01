@@ -58,6 +58,12 @@ class Config:
     entry_min_body_ratio: float = 0.55
     entry_max_opposing_wick_to_body: float = 0.5
     entry_close_position: float = 0.75
+    # P3: relative volume uses only the prior closed candles for this instrument.
+    volume_lookback_bars: int = 20
+    volume_min_relative: float = 0.70
+    volume_good_relative: float = 1.30
+    volume_strong_relative: float = 1.50
+    volume_very_high_relative: float = 2.00
 
     @classmethod
     def from_env(cls, env=os.environ) -> "Config":
