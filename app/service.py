@@ -49,7 +49,7 @@ class Service:
         self.sent_per_bar: Counter = Counter()
         self.stats: Counter = Counter()
         self.history_error: str | None = None
-        self.day = None
+        self.day = self.clock.now().date()  # preserve any restored same-session active trade
         self.started = self.clock.time()
 
     def event(self, kind: str, detail: str):
@@ -94,11 +94,11 @@ class Service:
             c, x = self.names[s.token], s.snap
             icon, opt = ("🟢", "CE") if s.side == "CALL" else ("🔴", "PE")
             message = (
-                f"{icon} {s.side} ({opt}) {c.underlying}\\n"
-                f"Fut {c.symbol}: {s.price:.2f}\\nStop (fut): {s.stop:.2f}\\n"
-                f"EMA9/21 {x.ema9:.2f}/{x.ema21:.2f} | VWAP {x.vwap:.2f}\\n"
-                f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\\n"
-                f"5m candle closed {(bar + BUCKET):%H:%M}\\n"
+                f"{icon} {s.side} ({opt}) {c.underlying}\n"
+                f"Fut {c.symbol}: {s.price:.2f}\nStop (fut): {s.stop:.2f}\n"
+                f"EMA9/21 {x.ema9:.2f}/{x.ema21:.2f} | VWAP {x.vwap:.2f}\n"
+                f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\n"
+                f"5m candle closed {(bar + BUCKET):%H:%M}\n"
                 f"📊 TradingView: {tradingview_url(c.underlying)}")
             delivery_key = self.ledger.reserve_entry(s, now, message, 300)
             if delivery_key is None:
@@ -110,8 +110,8 @@ class Service:
 
     def send_exit(self, e: Exit):
         c = self.names.get(e.token)
-        message = (f"⚪ EXIT {e.side} {c.underlying if c else e.token} @ {e.price:.2f}\\n"
-                   f"Reason: {e.reason}\\nFut points: {e.points:+.2f} in {e.minutes} min")
+        message = (f"⚪ EXIT {e.side} {c.underlying if c else e.token} @ {e.price:.2f}\n"
+                   f"Reason: {e.reason}\nFut points: {e.points:+.2f} in {e.minutes} min")
         delivery_key = self.ledger.close_trade(e.token, message, 1800)
         if delivery_key is None:
             delivery_key = f"exit:{e.token}:{e.side}:{e.entry:.4f}:{e.reason}"
