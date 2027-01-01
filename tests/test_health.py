@@ -53,7 +53,7 @@ async def test_health_healthy_and_ping_unchanged():
     finally:
         await client.close()
 
- 
+
 @pytest.mark.asyncio
 async def test_symbols_endpoint_reports_each_underlying():
     class SymbolService(StubService):
