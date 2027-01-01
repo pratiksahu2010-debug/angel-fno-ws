@@ -30,7 +30,7 @@ no profit after 60 min, or 15:15. Prices are **futures** prices; choose the opti
 - A problem lasting 3 minutes is pushed to Telegram, and again when it clears.
 
 ## Signal and delivery deduplication
-- Entry identity is the exact contract token + direction + finalized 5-minute candle start. A replay
+- Entry identity is the underlying NSE symbol + direction + finalized 5-minute candle start. A replay
   of that same setup is suppressed; a later candle remains eligible after the prior trade closes.
 - An active-trade guard prevents overlapping entries for one contract. It does not create a permanent
   symbol/direction lock or add a new cooldown.
