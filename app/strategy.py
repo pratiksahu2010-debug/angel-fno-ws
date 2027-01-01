@@ -79,6 +79,38 @@ def setup(s: Snap | None, cfg) -> str | None:
     return None
 
 
+def hybrid_stop(side: str, entry: float, atr: float, prior_bars: list, cfg) -> float | None:
+    """Return a stop beyond both ATR and recent swing structure, or reject excessive risk.
+
+    prior_bars are chronological (open, high, low, close, volume) tuples and
+    deliberately exclude the signal candle. A CALL stop sits below the lower
+    of the ATR stop and swing-low stop; a PUT stop sits above the higher
+    boundary. This avoids placing the stop inside either reference.
+    """
+    if side not in ("CALL", "PUT") or atr is None or atr <= 0 or entry <= 0:
+        return None
+    lookback = cfg.stop_swing_lookback
+    if lookback < 2 or len(prior_bars) < lookback:
+        return None
+    window = prior_bars[-lookback:]
+    if any(len(bar) < 5 or not all(float(v) == float(v) for v in bar[:4])
+           or float(bar[1]) < float(bar[2]) for bar in window):
+        return None
+    buffer = cfg.stop_swing_buffer_atr * atr
+    atr_distance = cfg.stop_atr * atr
+    if side == "CALL":
+        swing_stop = min(float(bar[2]) for bar in window) - buffer
+        stop = min(entry - atr_distance, swing_stop)
+        risk = entry - stop
+    else:
+        swing_stop = max(float(bar[1]) for bar in window) + buffer
+        stop = max(entry + atr_distance, swing_stop)
+        risk = stop - entry
+    if risk <= 0 or risk > cfg.max_stop_atr * atr:
+        return None
+    return stop
+
+
 class Strategy:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -108,9 +140,14 @@ class Strategy:
             return None
         if now < self.cooldown.get(token, now):
             return None
-        d = self.cfg.stop_atr * cur.atr
+        prior = [bar for bar_start, bar in sorted(s.bars.items()) if bar_start < cur.start]
+        stop = hybrid_stop(side, cur.close, cur.atr, prior, self.cfg)
+        if stop is None:
+            self.stats["stop_rejected"] += 1
+            return None
         self.stats[side] += 1
-        return Signal(token, side, cur.close, cur.close - d if side == "CALL" else cur.close + d, cur)
+        self.stats["hybrid_stop_accepted"] += 1
+        return Signal(token, side, cur.close, stop, cur)
 
     def open(self, sig: Signal, now: datetime):
         self.trades[sig.token] = Trade(sig.side, sig.price, sig.stop, now, sig.snap.start)
@@ -140,6 +177,7 @@ class Strategy:
         if reason:
             return self._close(token, t.stop if reason == "stop hit" else s.close, reason, now)
         trail = s.close - k * self.cfg.trail_atr * s.atr
+        # A trailing update may tighten risk, never widen the original or prior stop.
         t.stop = max(t.stop, trail) if k == 1 else min(t.stop, trail)
         return None
 
