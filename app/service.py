@@ -87,7 +87,9 @@ class Service:
 
     def dispatch(self):
         """Dispatch once per finalized-candle identity without suppressing later setups."""
-        batch, self.candidates = sorted(self.candidates, key=lambda s: -s.snap.adx), []
+        # Preserve ADX as the primary rank; use P3 volume quality as a tie-breaker.
+        batch, self.candidates = sorted(
+            self.candidates, key=lambda s: (-s.snap.adx, -s.volume_score)), []
         now = self.clock.now()
         for s in batch:
             bar = s.snap.start
@@ -104,6 +106,8 @@ class Service:
                 f"Fut {c.symbol}: {s.price:.2f}\nStop (fut): {s.stop:.2f}\n"
                 f"EMA9/21 {x.ema9:.2f}/{x.ema21:.2f} | VWAP {x.vwap:.2f}\n"
                 f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\n"
+                f"Volume RVOL {s.relative_volume:.2f}x ({s.volume_classification})\n"
+                f"Volume trend: {'increasing' if s.volume_increasing else 'not increasing'}\n"
                 f"5m candle closed {(bar + BUCKET):%H:%M}\n"
                 f"📊 TradingView: {tradingview_url(c.underlying)}")
             delivery_key = self.ledger.reserve_entry(s, now, message, 300, symbol=c.underlying)
