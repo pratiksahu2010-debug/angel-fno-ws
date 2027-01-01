@@ -1,0 +1,43 @@
+from app.indicators import Snap
+from app.ledger import SignalLedger
+from app.strategy import Signal
+
+from .conftest import at
+
+
+def test_identity_active_guard_and_later_candle_allowed(tmp_path):
+    path = str(tmp_path / "ledger.sqlite3")
+    ledger = SignalLedger(path)
+    first = Signal("T1", "CALL", 100.0, 97.0, Snap(at(10, 0), 100, 101, 99, 100, 99, 99, 60, 2, 30, 10, 25, 200))
+    key = ledger.reserve_entry(first, at(10, 5), "CALL entry", 300)
+    assert key is not None
+    assert ledger.reserve_entry(first, at(10, 5), "duplicate", 300) is None
+
+    later_while_open = Signal("T1", "CALL", 101.0, 98.0, Snap(at(10, 5), 101, 102, 100, 101, 100, 100, 61, 2, 31, 10, 26, 201))
+    assert ledger.reserve_entry(later_while_open, at(10, 10), "overlap", 300) is None
+
+    # Reopen the ledger to prove the active-trade lock survives process restart.
+    ledger.close()
+    ledger = SignalLedger(path)
+    restored = ledger.active_trades(at(10, 10).date())
+    assert len(restored) == 1 and restored[0]["token"] == "T1"
+
+    assert ledger.close_trade("T1", "EXIT", 1800) == f"exit:{key.removeprefix('entry:')}"
+    later_after_exit = Signal("T1", "CALL", 101.0, 98.0, later_while_open.snap)
+    assert ledger.reserve_entry(later_after_exit, at(10, 10), "new candle", 300) is not None
+    ledger.close()
+
+
+def test_delivery_ledger_deduplicates_and_does_not_retry_ambiguous_send(tmp_path):
+    path = str(tmp_path / "ledger.sqlite3")
+    ledger = SignalLedger(path)
+    assert ledger.queue_delivery("exit:one", "exit body", 1800)
+    assert not ledger.queue_delivery("exit:one", "duplicate exit body", 1800)
+    assert ledger.mark_sending("exit:one")
+    ledger.close()
+
+    ledger = SignalLedger(path)
+    # A process restart cannot know whether Telegram accepted the request; it is not resent.
+    assert ledger.next_delivery() is None
+    assert ledger.db.execute("SELECT status FROM deliveries WHERE delivery_key='exit:one'").fetchone()["status"] == "unknown"
+    ledger.close()

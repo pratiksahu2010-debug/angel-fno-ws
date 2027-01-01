@@ -1,4 +1,4 @@
-"""Outgoing queue with retry and expiry, plus /health and /ping commands. Never logs the token."""
+"""Outgoing Telegram queue with retry, persistent keyed delivery and commands."""
 from __future__ import annotations
 
 import asyncio
@@ -11,20 +11,25 @@ log = logging.getLogger("telegram")
 
 
 class Telegram:
-    def __init__(self, token: str, chat_id: str, health, base: str = "https://api.telegram.org"):
+    def __init__(self, token: str, chat_id: str, health, base: str = "https://api.telegram.org",
+                 ledger=None):
         self.url, self.chat_id, self.health = f"{base}/bot{token}/", str(chat_id), health
         self.enabled = bool(token and chat_id)
         self.queue: asyncio.Queue = asyncio.Queue(200)
         self.error: str | None = None
         self.http: aiohttp.ClientSession | None = None
+        self.ledger = ledger
 
-    def send(self, text: str, ttl: float = 300):
-        """Non-blocking. A message older than ttl seconds is dropped, not delivered late."""
+    def send(self, text: str, ttl: float = 300, key: str | None = None):
+        """Non-blocking. Keyed messages are stored in the durable outbox before delivery."""
         if not self.enabled:
+            return
+        if key and self.ledger:
+            self.ledger.queue_delivery(key, text, ttl)
             return
         if self.queue.full():
             self.queue.get_nowait()
-        self.queue.put_nowait((text[:4000], time.monotonic() + ttl))
+        self.queue.put_nowait((text[:4000], time.time() + ttl, None))
 
     async def _call(self, method: str, body: dict, timeout: float = 10):
         async with self.http.post(self.url + method, json=body,
@@ -32,28 +37,52 @@ class Telegram:
             data = await r.json(content_type=None)
         return r.status, data or {}
 
-    async def deliver(self, text: str, deadline: float):
+    async def deliver(self, text: str, deadline: float, key: str | None = None):
         delay = 1.0
-        while time.monotonic() < deadline:
+        if key and self.ledger and not self.ledger.mark_sending(key):
+            return
+        while time.time() < deadline:
             try:
                 status, data = await self._call("sendMessage", {"chat_id": self.chat_id, "text": text})
                 if data.get("ok"):
                     self.error = None
+                    if key and self.ledger:
+                        self.ledger.finish_delivery(key, "delivered")
                     return
                 self.error = f"send failed HTTP {status}: {data.get('description')}"
                 if status == 429:
                     delay = data.get("parameters", {}).get("retry_after", 5)
-                elif 400 <= status < 500:
-                    break  # bad token or chat id: retrying cannot help
+                    await asyncio.sleep(delay)
+                    continue
+                if key and self.ledger:
+                    self.ledger.finish_delivery(key, "failed" if status < 500 else "unknown")
+                if 400 <= status < 500:
+                    break
+                if key:
+                    return  # uncertain server outcome: do not risk a duplicate alert
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
                 self.error = f"send failed: {type(e).__name__}"
+                if key and self.ledger:
+                    self.ledger.finish_delivery(key, "unknown")
+                    return  # timeout may mean Telegram accepted the message
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30)
+        if key and self.ledger:
+            self.ledger.finish_delivery(key, "expired")
         log.error("message dropped: %s", self.error)
 
     async def sender(self):
         while True:
-            await self.deliver(*await self.queue.get())
+            try:
+                text, deadline, key = self.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                pending = self.ledger.next_delivery() if self.ledger else None
+                if pending:
+                    text, deadline, key = pending["body"], pending["expires_at"], pending["delivery_key"]
+                else:
+                    await asyncio.sleep(0.25)
+                    continue
+            await self.deliver(text, deadline, key)
             await asyncio.sleep(1.05)  # per-chat rate limit
 
     async def commands(self):

@@ -29,9 +29,19 @@ no profit after 60 min, or 15:15. Prices are **futures** prices; choose the opti
 - `/health`: `{"ok": true}` or `{"errors": [...]}` (HTTP and Telegram command).
 - A problem lasting 3 minutes is pushed to Telegram, and again when it clears.
 
-## Limits
-- State is in memory. A restart forgets open trades, so no EXIT will follow for them, and may
-  repeat a signal from the latest candle.
+## Signal and delivery deduplication
+- Entry identity is the underlying NSE symbol + direction + finalized 5-minute candle start. A replay
+  of that same setup is suppressed; a later candle remains eligible after the prior trade closes.
+- An active-trade guard prevents overlapping entries for one contract. It does not create a permanent
+  symbol/direction lock or add a new cooldown.
+- Accepted entries and exits are written to a SQLite ledger with a durable Telegram outbox. Exit
+  notification keys are tied to the accepted entry, so repeated exit handling cannot enqueue duplicates.
+- Set `LEDGER_PATH=/var/data/signal-ledger.sqlite3` and mount a persistent volume at `/var/data`
+  on Render to retain the ledger across deploys/restarts. Without a persistent mounted volume, the
+  SQLite file may be lost when the service instance is replaced.
+- Telegram has no sendMessage idempotency key. If a request times out after submission, the ledger
+  marks delivery as unknown and does not blindly retry it; this avoids duplicate alerts but an alert
+  with an ambiguous outcome may need manual checking.
 - The holiday file covers 2027; add each new year and special sessions.
 - The symbol list is `config/universe.txt` (exactly 100). F&O membership and names change; `/health`
   lists any that no longer resolve.
