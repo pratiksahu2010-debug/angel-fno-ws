@@ -31,6 +31,14 @@ class Telegram:
             self.queue.get_nowait()
         self.queue.put_nowait((text[:4000], time.time() + ttl, None))
 
+    async def _ledger_call(self, method, *args):
+        try:
+            return await asyncio.to_thread(method, *args)
+        except Exception as exc:
+            self.error = f"database outbox error: {type(exc).__name__}"
+            log.exception("Telegram outbox database operation failed")
+            return None
+
     async def _call(self, method: str, body: dict, timeout: float = 10):
         async with self.http.post(self.url + method, json=body,
                                   timeout=aiohttp.ClientTimeout(total=timeout)) as r:
@@ -39,7 +47,7 @@ class Telegram:
 
     async def deliver(self, text: str, deadline: float, key: str | None = None):
         delay = 1.0
-        if key and self.ledger and not await asyncio.to_thread(self.ledger.mark_sending, key):
+        if key and self.ledger and not await self._ledger_call(self.ledger.mark_sending, key):
             return
         while time.time() < deadline:
             try:
@@ -47,7 +55,7 @@ class Telegram:
                 if data.get("ok"):
                     self.error = None
                     if key and self.ledger:
-                        await asyncio.to_thread(self.ledger.finish_delivery, key, "delivered")
+                        await self._ledger_call(self.ledger.finish_delivery, key, "delivered")
                     return
                 self.error = f"send failed HTTP {status}: {data.get('description')}"
                 if status == 429:
@@ -55,7 +63,7 @@ class Telegram:
                     await asyncio.sleep(delay)
                     continue
                 if key and self.ledger:
-                    await asyncio.to_thread(self.ledger.finish_delivery, key, "failed" if status < 500 else "unknown")
+                    await self._ledger_call(self.ledger.finish_delivery, key, "failed" if status < 500 else "unknown")
                 if 400 <= status < 500:
                     break
                 if key:
@@ -63,12 +71,12 @@ class Telegram:
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
                 self.error = f"send failed: {type(e).__name__}"
                 if key and self.ledger:
-                    await asyncio.to_thread(self.ledger.finish_delivery, key, "unknown")
+                    await self._ledger_call(self.ledger.finish_delivery, key, "unknown")
                     return  # timeout may mean Telegram accepted the message
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30)
         if key and self.ledger:
-            await asyncio.to_thread(self.ledger.finish_delivery, key, "expired")
+            await self._ledger_call(self.ledger.finish_delivery, key, "expired")
         log.error("message dropped: %s", self.error)
 
     async def sender(self):
@@ -76,7 +84,7 @@ class Telegram:
             try:
                 text, deadline, key = self.queue.get_nowait()
             except asyncio.QueueEmpty:
-                pending = await asyncio.to_thread(self.ledger.next_delivery) if self.ledger else None
+                pending = await self._ledger_call(self.ledger.next_delivery) if self.ledger else None
                 if pending:
                     text, deadline, key = pending["body"], pending["expires_at"], pending["delivery_key"]
                 else:
