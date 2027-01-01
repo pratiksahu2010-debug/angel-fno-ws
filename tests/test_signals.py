@@ -110,4 +110,4 @@ def test_dispatch_caps_and_formats(cfg):
     later = Snap(at(11, 0), 101, 102, 100, 101, 100, 100, 61, 2, 31, 10, 26, 201)
     svc.candidates.append(Signal("0", "CALL", 101.0, 98.0, later))
     svc.dispatch()
-    assert len(sent) == cfg.max_signals_per_bar + 1
+    assert len(sent) == cfg.max_signals_per_bar + 2  # five entries, one exit, one later entry
