@@ -28,6 +28,20 @@ def test_identity_active_guard_and_later_candle_allowed(tmp_path):
     ledger.close()
 
 
+def test_tightened_stop_is_persisted_and_never_loosened(tmp_path):
+    path = str(tmp_path / "ledger.sqlite3")
+    ledger = SignalLedger(path)
+    sig = Signal("T1", "CALL", 100.0, 95.0, Snap(at(10, 0), 100, 101, 99, 100, 99, 99, 60, 2, 30, 10, 25, 200))
+    assert ledger.reserve_entry(sig, at(10, 5), "CALL entry", 300) is not None
+    assert ledger.update_stop("T1", "CALL", 97.0)
+    assert not ledger.update_stop("T1", "CALL", 96.0)
+    ledger.close()
+    ledger = SignalLedger(path)
+    row = ledger.active_trades(at(10, 10).date())[0]
+    assert row["stop"] == 97.0
+    ledger.close()
+
+
 def test_delivery_ledger_deduplicates_and_does_not_retry_ambiguous_send(tmp_path):
     path = str(tmp_path / "ledger.sqlite3")
     ledger = SignalLedger(path)
