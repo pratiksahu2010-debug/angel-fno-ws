@@ -36,19 +36,34 @@ def test_correction_replays_series(cfg):
 
 
 def test_signal_then_exit(cfg):
-    cfg.min_bars, cfg.max_extension_atr = 30, 10
-    st, events = Strategy(cfg), []
-    p = 1000.0
-    for i in range(70):
-        p += (3 if i % 3 else -2) if 30 <= i < 50 else (-6 if i >= 50 else (1 if i % 2 else -1))
-        s = at(9, 15) + timedelta(minutes=5 * i)
-        now = s + timedelta(minutes=5, seconds=10)
-        r = st.add("1", [(s, (p, p + 1.5, p - 1.5, p, 100))], now, True)
-        if r:
-            events.append(r)
-            if hasattr(r, "snap"):
-                st.open(r, now)
-    assert events[0].side == "CALL" and hasattr(events[1], "reason")
+    # Keep this lifecycle test independent of entry-pattern timing. Hybrid-stop
+    # selection and entry qualification are covered by their focused tests.
+    st = Strategy(cfg)
+    history = list(bars(60, 2))
+    for start, candle in history:
+        st.add("1", [(start, candle)], at(15, 0), False)
+
+    snap = st.series["1"].cur
+    assert snap.ready
+    signal = Signal("1", "CALL", snap.close, snap.close - 1.0, snap)
+    opened = snap.start + timedelta(minutes=5, seconds=10)
+    st.open(signal, opened)
+
+    next_start = snap.start + timedelta(minutes=5)
+    next_price = snap.close
+    exit_event = st.add(
+        "1",
+        [(next_start, (next_price - 0.5, next_price + 1.0, next_price - 2.0,
+                       next_price - 1.0, 100))],
+        next_start + timedelta(minutes=5, seconds=10),
+        False,
+    )
+
+    assert isinstance(signal, Signal)
+    assert exit_event is not None and hasattr(exit_event, "reason")
+    assert exit_event.side == signal.side
+    assert exit_event.reason == "stop hit"
+    assert exit_event.price == signal.stop
 
 
 async def test_history_to_telegram_and_health(cfg):

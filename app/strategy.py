@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
+from math import isfinite
 
 from .clock import BUCKET
 from .indicators import Indicators, Snap
@@ -79,6 +80,53 @@ def setup(s: Snap | None, cfg) -> str | None:
     return None
 
 
+def hybrid_stop(side: str, entry: float, atr: float, prior_bars: list, cfg) -> float | None:
+    """Return a stop beyond ATR and the latest confirmed 2-left/2-right swing.
+
+    The signal candle is excluded. A pivot is used only after two subsequent
+    closed candles confirm it; absent pivots or excessive risk reject the entry.
+    """
+    if side not in ("CALL", "PUT") or atr is None or not isfinite(atr) or atr <= 0:
+        return None
+    if not isfinite(entry) or entry <= 0:
+        return None
+    lookback = cfg.stop_swing_lookback
+    if lookback < 5 or len(prior_bars) < lookback:
+        return None
+    window = prior_bars[-lookback:]
+    if any(len(bar) < 5 or not all(isfinite(float(v)) for v in bar[:4])
+           or float(bar[1]) < float(bar[2]) for bar in window):
+        return None
+
+    # Search backwards so the most recent confirmed pivot is selected.
+    swing = None
+    for i in range(len(window) - 3, 1, -1):
+        left, pivot, right = window[i - 2:i], window[i], window[i + 1:i + 3]
+        if side == "CALL":
+            level = float(pivot[2])
+            if level <= min(float(bar[2]) for bar in left) and level < min(float(bar[2]) for bar in right):
+                swing = level
+                break
+        else:
+            level = float(pivot[1])
+            if level >= max(float(bar[1]) for bar in left) and level > max(float(bar[1]) for bar in right):
+                swing = level
+                break
+    if swing is None:
+        return None
+
+    buffer = cfg.stop_swing_buffer_atr * atr
+    atr_distance = cfg.stop_atr * atr
+    if side == "CALL":
+        stop = min(entry - atr_distance, swing - buffer)
+        risk = entry - stop
+    else:
+        stop = max(entry + atr_distance, swing + buffer)
+        risk = stop - entry
+    if risk <= 0 or risk > cfg.max_stop_atr * atr:
+        return None
+    return stop
+
 class Strategy:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -108,9 +156,14 @@ class Strategy:
             return None
         if now < self.cooldown.get(token, now):
             return None
-        d = self.cfg.stop_atr * cur.atr
+        prior = [bar for bar_start, bar in sorted(s.bars.items()) if bar_start < cur.start]
+        stop = hybrid_stop(side, cur.close, cur.atr, prior, self.cfg)
+        if stop is None:
+            self.stats["stop_rejected"] += 1
+            return None
         self.stats[side] += 1
-        return Signal(token, side, cur.close, cur.close - d if side == "CALL" else cur.close + d, cur)
+        self.stats["hybrid_stop_accepted"] += 1
+        return Signal(token, side, cur.close, stop, cur)
 
     def open(self, sig: Signal, now: datetime):
         self.trades[sig.token] = Trade(sig.side, sig.price, sig.stop, now, sig.snap.start)
@@ -140,6 +193,7 @@ class Strategy:
         if reason:
             return self._close(token, t.stop if reason == "stop hit" else s.close, reason, now)
         trail = s.close - k * self.cfg.trail_atr * s.atr
+        # A trailing update may tighten risk, never widen the original or prior stop.
         t.stop = max(t.stop, trail) if k == 1 else min(t.stop, trail)
         return None
 
