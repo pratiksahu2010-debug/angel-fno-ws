@@ -88,7 +88,7 @@ def test_dispatch_caps_and_formats(cfg):
     class Tg:
         error = None
 
-        def send(self, text, ttl=300):
+        def send(self, text, ttl=300, key=None):
             sent.append(text)
 
     svc = Service(cfg, clock=clock_at(at(11, 0)), telegram=Tg())
