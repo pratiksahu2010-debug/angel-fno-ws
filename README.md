@@ -29,6 +29,20 @@ technical setup transition logic.
 
 P2 defaults are configurable with `ENTRY_MIN_BODY_RATIO`,
 `ENTRY_MAX_OPPOSING_WICK_TO_BODY`, and `ENTRY_CLOSE_POSITION`. Body and close-position thresholds are fractions of range; wick-to-body is a ratio of wick size to real-body size.
+
+P3 volume confirmation compares the current closed 5-minute candle with the previous 20
+closed candles of the same instrument (the current candle is never part of its own baseline):
+- Below 0.70x relative volume: reject for very weak participation.
+- 0.70-0.99x: weak, allow.
+- 1.00-1.29x: normal, allow.
+- 1.30-1.49x: good; add a small ranking bonus.
+- 1.50-1.99x: strong; add a stronger ranking bonus.
+- 2.00x or higher: very high; bonus is capped and volume alone does not create a signal.
+Three strictly increasing latest candle volumes add a small ranking bonus. ADX remains the
+primary dispatch rank; volume score breaks ADX ties. Missing/invalid baseline volume fails
+closed rather than being treated as zero. Configure with `VOLUME_LOOKBACK_BARS`,
+`VOLUME_MIN_RELATIVE`, `VOLUME_GOOD_RELATIVE`, `VOLUME_STRONG_RELATIVE`, and
+`VOLUME_VERY_HIGH_RELATIVE`.
 Entries 09:30-14:45, max 5 per candle (highest ADX first).
 
 Exit: hybrid ATR/swing stop (checked on every tick), trailing 2 ATR, close across EMA21, EMA or DI cross back,
