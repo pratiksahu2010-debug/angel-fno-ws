@@ -45,6 +45,7 @@ class Service:
         self.mapping_at: datetime | None = None
         self.config_errors: list[str] = []
         self.warmed: set[str] = set()
+        self.evaluation: dict[str, dict] = {}  # token -> last live finalized candle evaluation
         self.pending: dict[str, dict] = {}  # token -> {bar start: attempts}
         self.retry_at: dict[str, datetime] = {}
         self.candidate_batches: dict[datetime, list[Signal]] = {}
@@ -65,13 +66,18 @@ class Service:
         return token in self.warmed and not any(
             s.date() == start.date() and s <= start for s in self.pending.get(token, ()))
 
-    def on_bars(self, token: str, bars: list):
+    def on_bars(self, token: str, bars: list, live: bool = False):
         """bars = [(start, (o, h, l, c, volume))] in paise."""
         items = [(s, (o / 100, h / 100, low / 100, c / 100, v)) for s, (o, h, low, c, v) in bars]
         newest = max(s for s, _ in items)
         prior_trade = self.strategy.trades.get(token)
         prior_stop = prior_trade.stop if prior_trade else None
         result = self.strategy.add(token, items, self.clock.now(), self.eligible(token, newest))
+        if live:
+            state = self.evaluation.setdefault(token, {"count": 0})
+            state["count"] += 1
+            state["bar_start"] = newest.isoformat()
+            state["evaluated_at"] = self.clock.now().isoformat()
         if isinstance(result, Signal):
             self.queue_candidate(result)
         elif result:
@@ -85,7 +91,7 @@ class Service:
         for c in candles:
             if c.state == FINALIZED:
                 self.pending.get(c.token, {}).pop(c.start, None)
-                self.on_bars(c.token, [(c.start, (c.open, c.high, c.low, c.close, c.volume))])
+                self.on_bars(c.token, [(c.start, (c.open, c.high, c.low, c.close, c.volume))], live=True)
             elif c.state == REPAIR_PENDING:
                 self.pending.setdefault(c.token, {}).setdefault(c.start, 0)
 
@@ -308,6 +314,70 @@ class Service:
         if self.stats["worker_restarts"]:
             out.append(f"worker restarts: {self.stats['worker_restarts']}")
         return out
+
+
+    def symbol_status(self) -> dict:
+        """Per-underlying visibility: mapping, warm-up, live feed and last strategy evaluation."""
+        now = self.clock.now()
+        in_session = self.feed.in_session()
+        by_underlying = {c.underlying: (token, c) for token, c in self.names.items()}
+        symbols = []
+        counts: Counter = Counter()
+        stale_cut_ms = self.clock.ms() - self.cfg.stale_s * 1000
+        for underlying in self.universe:
+            mapped = by_underlying.get(underlying)
+            if not mapped:
+                status = "unresolved"
+                item = {"symbol": underlying, "status": status, "mapped": False,
+                        "subscribed": False, "warmed": False, "ticks_received": 0,
+                        "evaluations": 0, "last_evaluated_candle": None}
+            else:
+                token, contract = mapped
+                sub = self.feed.subs.get(token)
+                evaluation = self.evaluation.get(token, {})
+                last_eval = evaluation.get("evaluated_at")
+                age = None
+                if last_eval:
+                    age = max(0.0, (now - datetime.fromisoformat(last_eval)).total_seconds())
+                if not in_session:
+                    status = "market_closed"
+                elif not sub or not sub.sent:
+                    status = "not_subscribed"
+                elif token not in self.warmed:
+                    status = "history_warming"
+                elif not sub.received:
+                    status = "waiting_for_tick"
+                elif sub.last_recv < stale_cut_ms:
+                    status = "stale_feed"
+                elif not last_eval:
+                    status = "waiting_for_closed_candle"
+                elif age is not None and age > 2 * BUCKET.total_seconds() + self.cfg.grace_s + self.cfg.tick_s:
+                    status = "evaluation_delayed"
+                else:
+                    status = "evaluated"
+                item = {
+                    "symbol": underlying, "status": status, "mapped": True,
+                    "contract": contract.symbol, "token": token,
+                    "subscribed": bool(sub and sub.sent),
+                    "warmed": token in self.warmed,
+                    "tick_received": bool(sub and sub.received),
+                    "tick_age_seconds": (round(max(0, self.clock.ms() - sub.last_recv) / 1000, 1)
+                                         if sub and sub.last_recv else None),
+                    "ticks_received": sub.ticks if sub else 0,
+                    "evaluations": evaluation.get("count", 0),
+                    "last_evaluated_candle": evaluation.get("bar_start"),
+                    "last_evaluated_at": last_eval,
+                }
+            counts[item["status"]] += 1
+            symbols.append(item)
+        return {
+            "configured": len(self.universe),
+            "mapped": len(self.names),
+            "warmed": len(self.warmed),
+            "evaluated": counts["evaluated"],
+            "counts_by_status": dict(sorted(counts.items())),
+            "symbols": symbols,
+        }
 
     def health_text(self) -> str:
         e = self.errors()
