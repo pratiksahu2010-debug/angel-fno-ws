@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import io
 import re
-from urllib.parse import quote
 from dataclasses import dataclass
+from urllib.parse import quote
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
