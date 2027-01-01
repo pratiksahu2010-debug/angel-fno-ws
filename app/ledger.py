@@ -69,6 +69,20 @@ class SignalLedger:
             self.db.execute("ROLLBACK")
             raise
 
+    def update_stop(self, token: str, side: str, stop: float) -> bool:
+        """Persist only a tighter trailing stop so restart recovery cannot loosen risk."""
+        if side == "CALL":
+            cur = self.db.execute(
+                "UPDATE active_trades SET stop=? WHERE token=? AND side=? AND stop<?",
+                (stop, token, side, stop))
+        elif side == "PUT":
+            cur = self.db.execute(
+                "UPDATE active_trades SET stop=? WHERE token=? AND side=? AND stop>?",
+                (stop, token, side, stop))
+        else:
+            return False
+        return cur.rowcount == 1
+
     def close_trade(self, token: str, body: str, ttl: float) -> str | None:
         self.db.execute("BEGIN IMMEDIATE")
         try:
