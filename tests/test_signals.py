@@ -48,7 +48,8 @@ def test_signal_then_exit(cfg):
             events.append(r)
             if hasattr(r, "snap"):
                 st.open(r, now)
-    assert events[0].side == "CALL" and hasattr(events[1], "reason")
+    assert isinstance(events[0], Signal) and hasattr(events[1], "reason")
+    assert events[1].side == events[0].side
 
 
 async def test_history_to_telegram_and_health(cfg):
