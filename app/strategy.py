@@ -26,6 +26,8 @@ class Signal:
     market_regime: str = "mixed"
     trend_efficiency: float = 0.0
     ema_gap_atr: float = 0.0
+    quality_score: float = 0.0
+    quality_breakdown: dict[str, float] | None = None
 
 
 @dataclass
@@ -271,6 +273,44 @@ def market_regime(snap: Snap | None, prior_bars: list, cfg) -> tuple[RegimeAsses
     return RegimeAssessment(classification, efficiency, gap), None
 
 
+ 
+def signal_quality_score(snap: Snap, side: str, stop: float,
+                         volume: VolumeAssessment, regime: RegimeAssessment) -> tuple[float, dict[str, float]]:
+    """Return a transparent 0-10 quality score for an already-valid setup.
+
+    This is ranking only: it never rejects an entry. Component maxima sum to 10.
+    """
+    trend = max(0.0, min(2.5, (float(snap.adx) - 15.0) / 20.0 * 2.5))
+    o, h, low, close = map(float, (snap.open, snap.high, snap.low, snap.close))
+    span = h - low
+    body = abs(close - o)
+    body_ratio = body / span if span > 0 else 0.0
+    if side == "CALL":
+        wick_ratio = (h - close) / body if body > 0 else float("inf")
+        close_position = (close - low) / span if span > 0 else 0.0
+    else:
+        wick_ratio = (close - low) / body if body > 0 else float("inf")
+        close_position = (h - close) / span if span > 0 else 0.0
+    candle_body = max(0.0, min(1.0, (body_ratio - 0.55) / 0.45))
+    candle_wick = max(0.0, min(0.5, (0.5 - wick_ratio) / 0.5 * 0.5))
+    candle_close = max(0.0, min(0.5, (close_position - 0.75) / 0.25 * 0.5))
+    candle = candle_body + candle_wick + candle_close
+    volume_points = max(0.0, min(1.4, (volume.relative_volume - 0.70) / 1.30 * 1.4))
+    if volume.increasing:
+        volume_points = min(1.5, volume_points + 0.1)
+    regime_points = 1.5 if regime.classification == "trending" else 0.9
+    extension_atr = abs(float(snap.close) - float(snap.ema9)) / float(snap.atr)
+    extension = max(0.0, min(1.0, 1.0 - extension_atr / 1.2))
+    risk_atr = abs(float(snap.close) - float(stop)) / float(snap.atr)
+    stop_points = max(0.0, min(1.5, 1.5 * (2.5 - risk_atr) / 1.5))
+    parts = {
+        "trend": round(trend, 2), "candle": round(candle, 2),
+        "volume": round(volume_points, 2), "regime": round(regime_points, 2),
+        "extension": round(extension, 2), "stop": round(stop_points, 2),
+    }
+    return round(sum(parts.values()), 1), parts
+
+
 def hybrid_stop(side: str, entry: float, atr: float, prior_bars: list, cfg) -> float | None:
     """Return a stop beyond ATR and the latest confirmed 2-left/2-right swing.
 
@@ -369,6 +409,7 @@ class Strategy:
         if stop is None:
             self.stats["stop_rejected"] += 1
             return None
+        quality_score, quality_breakdown = signal_quality_score(cur, side, stop, volume, regime)
         self.stats[side] += 1
         self.stats["hybrid_stop_accepted"] += 1
         self.stats["entry_candle_accepted"] += 1
@@ -379,7 +420,8 @@ class Strategy:
         self.stats[f"entry_regime_{regime.classification}"] += 1
         return Signal(token, side, cur.close, stop, cur, volume.relative_volume,
                       volume.classification, volume.increasing, volume.score,
-                      regime.classification, regime.efficiency, regime.ema_gap_atr)
+                      regime.classification, regime.efficiency, regime.ema_gap_atr,
+                      quality_score, quality_breakdown)
 
     def open(self, sig: Signal, now: datetime):
         self.trades[sig.token] = Trade(sig.side, sig.price, sig.stop, now, sig.snap.start)
