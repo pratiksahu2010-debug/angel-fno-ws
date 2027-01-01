@@ -35,6 +35,46 @@ def test_correction_replays_series(cfg):
     assert a.series["1"].cur == b.series["1"].cur
 
 
+def test_gap_through_stop_uses_worse_candle_open_for_call_and_put(cfg):
+    for side in ("CALL", "PUT"):
+        st = Strategy(cfg)
+        history = list(bars(60, 2))
+        for start, candle in history:
+            st.add("1", [(start, candle)], at(15, 0), False)
+        snap = st.series["1"].cur
+        stop = snap.close - 1.0 if side == "CALL" else snap.close + 1.0
+        signal = Signal("1", side, snap.close, stop, snap)
+        st.open(signal, snap.start + timedelta(minutes=5, seconds=10))
+
+        gap_open = stop - 2.0 if side == "CALL" else stop + 2.0
+        candle = (gap_open, gap_open + 1.0, gap_open - 1.0, gap_open, 100)
+        event = st.add("1", [(snap.start + timedelta(minutes=5), candle)],
+                       snap.start + timedelta(minutes=10, seconds=10), False)
+
+        assert event is not None
+        assert event.price == gap_open
+        assert event.stop_trigger == stop
+        assert event.adverse_slippage == 2.0
+        assert event.exit_source == "candle_open_gap_estimate"
+
+
+def test_live_stop_exit_reports_observed_ltp_and_adverse_slippage(cfg):
+    st = Strategy(cfg)
+    for start, candle in bars(60, 2):
+        st.add("1", [(start, candle)], at(15, 0), False)
+    snap = st.series["1"].cur
+    stop = snap.close - 1.0
+    st.open(Signal("1", "CALL", snap.close, stop, snap),
+            snap.start + timedelta(minutes=5, seconds=10))
+
+    event = st.on_price("1", stop - 0.75, snap.start + timedelta(minutes=6))
+    assert event is not None
+    assert event.price == stop - 0.75
+    assert event.stop_trigger == stop
+    assert event.adverse_slippage == 0.75
+    assert event.exit_source == "live_ltp_observed"
+
+
 def test_signal_then_exit(cfg):
     # Keep this lifecycle test independent of entry-pattern timing. Hybrid-stop
     # selection and entry qualification are covered by their focused tests.
@@ -121,6 +161,10 @@ def test_dispatch_caps_and_formats(cfg):
     assert len(sent) == cfg.max_signals_per_bar
     svc.send_exit(svc.strategy.on_price("0", 96.0, at(11, 1)))
     assert "EXIT CALL" in sent[-1]
+    assert "Stop trigger: 97.00" in sent[-1]
+    assert "Adverse slippage: +1.00 pts" in sent[-1]
+    assert "Exit source: live_ltp_observed" in sent[-1]
+    assert "not a confirmed broker fill" in sent[-1]
     # A later candle is a new setup identity and is not blocked after the prior trade closes.
     later = Snap(at(11, 0), 101, 102, 100, 101, 100, 100, 61, 2, 31, 10, 26, 201)
     svc.candidates.append(Signal("0", "CALL", 101.0, 98.0, later))

@@ -117,7 +117,14 @@ class Service:
     def send_exit(self, e: Exit):
         c = self.names.get(e.token)
         message = (f"⚪ EXIT {e.side} {c.underlying if c else e.token} @ {e.price:.2f}\n"
-                   f"Reason: {e.reason}\nFut points: {e.points:+.2f} in {e.minutes} min")
+                   f"Reason: {e.reason}\n")
+        if e.stop_trigger is not None:
+            slippage = e.adverse_slippage or 0.0
+            message += (f"Stop trigger: {e.stop_trigger:.2f}\n"
+                        f"Adverse slippage: {slippage:+.2f} pts\n")
+        message += (f"Exit source: {e.exit_source}\n"
+                    f"Fut points: {e.points:+.2f} in {e.minutes} min\n"
+                    "Price is observed/estimated, not a confirmed broker fill.")
         delivery_key = self.ledger.close_trade(e.token, message, 1800)
         if delivery_key is None:
             delivery_key = f"exit:{e.token}:{e.side}:{e.entry:.4f}:{e.reason}"

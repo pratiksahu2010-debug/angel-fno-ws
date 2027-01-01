@@ -38,6 +38,16 @@ class Exit:
     entry: float
     reason: str
     minutes: int
+    stop_trigger: float | None = None
+    exit_source: str = "unknown"
+
+    @property
+    def adverse_slippage(self) -> float | None:
+        """Positive values are adverse to the trade; only defined for stop exits."""
+        if self.stop_trigger is None:
+            return None
+        direction = 1 if self.side == "CALL" else -1
+        return (self.stop_trigger - self.price) * direction
 
     @property
     def points(self) -> float:
@@ -168,11 +178,13 @@ class Strategy:
     def open(self, sig: Signal, now: datetime):
         self.trades[sig.token] = Trade(sig.side, sig.price, sig.stop, now, sig.snap.start)
 
-    def _close(self, token: str, price: float, reason: str, now: datetime) -> Exit:
+    def _close(self, token: str, price: float, reason: str, now: datetime,
+               stop_trigger: float | None = None, exit_source: str = "unknown") -> Exit:
         t = self.trades.pop(token)
         self.cooldown[token] = now + timedelta(minutes=self.cfg.cooldown_min)
         self.stats["exits"] += 1
-        return Exit(token, t.side, price, t.entry, reason, int((now - t.opened).total_seconds() // 60))
+        return Exit(token, t.side, price, t.entry, reason,
+                    int((now - t.opened).total_seconds() // 60), stop_trigger, exit_source)
 
     def _manage(self, token: str, s: Snap, now: datetime) -> Exit | None:
         t = self.trades[token]
@@ -190,8 +202,16 @@ class Strategy:
             reason = "DI crossed against"
         elif now - t.opened >= timedelta(minutes=self.cfg.time_stop_min) and k * (s.close - t.entry) <= 0:
             reason = f"no progress in {self.cfg.time_stop_min} min"
+        if reason == "stop hit":
+            # OHLC cannot reveal the exact intrabar fill. If the candle opens
+            # beyond the stop, use that worse open; otherwise model a stop-price fill.
+            gap_through = s.open is not None and (
+                (s.open < t.stop) if t.side == "CALL" else (s.open > t.stop))
+            fill = s.open if gap_through else t.stop
+            return self._close(token, fill, reason, now, stop_trigger=t.stop,
+                               exit_source="candle_open_gap_estimate" if gap_through else "candle_stop_estimate")
         if reason:
-            return self._close(token, t.stop if reason == "stop hit" else s.close, reason, now)
+            return self._close(token, s.close, reason, now, exit_source="candle_close")
         trail = s.close - k * self.cfg.trail_atr * s.atr
         # A trailing update may tighten risk, never widen the original or prior stop.
         t.stop = max(t.stop, trail) if k == 1 else min(t.stop, trail)
@@ -203,9 +223,10 @@ class Strategy:
         if not t:
             return None
         if now.time() >= time.fromisoformat(self.cfg.square_off):
-            return self._close(token, ltp, "square-off time", now)
+            return self._close(token, ltp, "square-off time", now, exit_source="live_ltp_observed")
         if (ltp <= t.stop) if t.side == "CALL" else (ltp >= t.stop):
-            return self._close(token, ltp, "stop hit (live)", now)
+            return self._close(token, ltp, "stop hit (live)", now,
+                               stop_trigger=t.stop, exit_source="live_ltp_observed")
         return None
 
     def new_day(self):
