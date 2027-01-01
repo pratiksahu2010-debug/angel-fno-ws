@@ -205,7 +205,8 @@ class Strategy:
         if reason == "stop hit":
             # OHLC cannot reveal the exact intrabar fill. If the candle opens
             # beyond the stop, use that worse open; otherwise model a stop-price fill.
-            gap_through = (s.open < t.stop) if t.side == "CALL" else (s.open > t.stop)
+            gap_through = s.open is not None and (
+                (s.open < t.stop) if t.side == "CALL" else (s.open > t.stop))
             fill = s.open if gap_through else t.stop
             return self._close(token, fill, reason, now, stop_trigger=t.stop,
                                exit_source="candle_open_gap_estimate" if gap_through else "candle_stop_estimate")
