@@ -465,6 +465,7 @@ def test_dispatched_candle_batch_cannot_reopen_with_late_candidate(cfg):
     svc = Service(cfg, clock=clock_at(at(11, 0, 5)), telegram=Tg())
     snap = Snap(at(10, 55), 100, 101, 99, 100, 99, 99, 60, 2, 30, 10, 25, 200)
     svc.names["first"] = Contract("FIRST", "first", "FIRSTFUT", "NFO", at(10, 0).date(), 1, 0.05)
+    svc.ledger.reserve_entry = lambda *args, **kwargs: "test-entry"
     svc.queue_candidate(Signal("first", "CALL", 100.0, 97.0, snap))
     svc.clock = clock_at(at(11, 0, 7))
     svc.dispatch()
