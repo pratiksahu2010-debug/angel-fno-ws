@@ -449,3 +449,31 @@ def test_dispatch_expires_late_candidates_and_keeps_candle_groups_separate(cfg):
     svc.candidate_deadlines[at(11, 0)] = svc.clock.now()
     svc.dispatch()
     assert svc.stats["signals_candle_identity_mismatch"] == 1
+
+
+
+def test_dispatched_candle_batch_cannot_reopen_with_late_candidate(cfg):
+    sent = []
+
+    class Tg:
+        error = None
+
+        def send(self, text, ttl=300, key=None):
+            sent.append(text)
+
+    cfg.grace_s = 5.0
+    svc = Service(cfg, clock=clock_at(at(11, 0, 5)), telegram=Tg())
+    snap = Snap(at(10, 55), 100, 101, 99, 100, 99, 99, 60, 2, 30, 10, 25, 200)
+    svc.names["first"] = Contract("FIRST", "first", "FIRSTFUT", "NFO", at(10, 0).date(), 1, 0.05)
+    svc.queue_candidate(Signal("first", "CALL", 100.0, 97.0, snap))
+    svc.clock = clock_at(at(11, 0, 7))
+    svc.dispatch()
+    assert len(sent) == 1
+    assert at(10, 55) in svc.sealed_candidate_bars
+
+    # Still within the candle-age tolerance, but the original batch is already sealed.
+    svc.clock = clock_at(at(11, 0, 8))
+    svc.queue_candidate(Signal("first", "CALL", 100.0, 97.0, snap))
+    assert len(sent) == 1
+    assert svc.stats["signals_stale_candidate_expired"] == 1
+    assert at(10, 55) not in svc.candidate_batches
