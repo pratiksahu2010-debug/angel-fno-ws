@@ -87,9 +87,10 @@ class Service:
 
     def dispatch(self):
         """Dispatch once per finalized-candle identity without suppressing later setups."""
-        # Preserve ADX as the primary rank; use P3 volume quality as a tie-breaker.
+        # P5 composite score ranks valid setups; ADX and P3 volume break ties.
         batch, self.candidates = sorted(
-            self.candidates, key=lambda s: (-s.snap.adx, -s.volume_score)), []
+            self.candidates,
+            key=lambda s: (-s.quality_score, -s.snap.adx, -s.volume_score)), []
         now = self.clock.now()
         for s in batch:
             bar = s.snap.start
@@ -109,6 +110,7 @@ class Service:
                 f"Volume RVOL {s.relative_volume:.2f}x ({s.volume_classification})\n"
                 f"Volume trend: {'increasing' if s.volume_increasing else 'not increasing'}\n"
                 f"Market regime: {s.market_regime} | Efficiency {s.trend_efficiency:.2f} | EMA gap {s.ema_gap_atr:.2f} ATR\n"
+                f"Quality score: {s.quality_score:.1f}/10\n"
                 f"5m candle closed {(bar + BUCKET):%H:%M}\n"
                 f"📊 TradingView: {tradingview_url(c.underlying)}")
             delivery_key = self.ledger.reserve_entry(s, now, message, 300, symbol=c.underlying)
