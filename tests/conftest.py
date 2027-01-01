@@ -58,7 +58,7 @@ def cfg(tmp_path):
     u = tmp_path / "universe.txt"
     u.write_text("\n".join(f"U{i:03d}" for i in range(1, 101)))
     return Config(api_key="KEY-SECRET", client_code="C12345", password="4321",
-                  totp_secret="JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", universe_file=str(u), telegram_bot_token="t", telegram_chat_id="1",
+                  totp_secret="JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", universe_file=str(u), ledger_path=str(tmp_path / "signal-ledger.sqlite3"), telegram_bot_token="t", telegram_chat_id="1",
                   tick_s=0.05, ping_s=0.1, pong_timeout_s=1, dead_feed_s=2, verify_s=0.5,
                   stale_s=30, grace_s=0.5, backoff_base_s=0.1, backoff_max_s=0.3,
                   history_spacing_s=0, history_lag_s=0)
