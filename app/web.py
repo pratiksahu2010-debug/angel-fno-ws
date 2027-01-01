@@ -1,4 +1,4 @@
-"""/ping (empty 204) and /health (errors only). Free Render sleeps without inbound traffic."""
+"""Small /ping keepalive and concise, diagnostic-first /health endpoint."""
 from __future__ import annotations
 
 import asyncio
@@ -7,13 +7,42 @@ import aiohttp
 from aiohttp import web
 
 
+def _error_item(message: str) -> dict[str, str]:
+    """Convert an internal health message into a stable, compact diagnostic."""
+    if message.startswith("missing environment variables:") or message.startswith("invalid universe"):
+        return {"component": "configuration", "code": "CONFIGURATION_ERROR", "detail": message}
+    if message.startswith("no NSE holiday calendar"):
+        return {"component": "calendar", "code": "CALENDAR_UNAVAILABLE", "detail": message}
+    if message.startswith("Angel One login:"):
+        return {"component": "angel_one_auth", "code": "AUTHENTICATION_FAILED", "detail": message}
+    if message.startswith("unresolved symbols:"):
+        return {"component": "instrument_mapping", "code": "UNRESOLVED_SYMBOLS", "detail": message}
+    if message.startswith("history:"):
+        return {"component": "historical_data", "code": "HISTORY_ERROR", "detail": message}
+    if message.startswith("warm-up incomplete:"):
+        return {"component": "historical_data", "code": "WARMUP_INCOMPLETE", "detail": message}
+    if message.startswith("websocket "):
+        return {"component": "websocket", "code": "FEED_NOT_HEALTHY", "detail": message}
+    if message.startswith("no fresh ticks"):
+        return {"component": "market_data", "code": "STALE_OR_MISSING_TICKS", "detail": message}
+    if message.startswith("telegram:"):
+        return {"component": "telegram", "code": "DELIVERY_ERROR", "detail": message}
+    if message.startswith("worker restarts:"):
+        return {"component": "workers", "code": "WORKER_RESTARTS", "detail": message}
+    return {"component": "application", "code": "APPLICATION_ERROR", "detail": message}
+
+
 def build_app(svc) -> web.Application:
     async def ping(_):
         return web.Response(status=204)
 
-    async def health(_):  # always 200 so Render does not restart-loop on a broker outage
-        errors = svc.errors()
-        return web.json_response({"errors": errors} if errors else {"ok": True})
+    async def health(_):
+        errors = [_error_item(item) for item in svc.errors()]
+        return web.json_response({
+            "ok": not errors,
+            "status": "healthy" if not errors else "degraded",
+            "errors": errors,
+        })
 
     async def self_ping(_):
         async def loop():
