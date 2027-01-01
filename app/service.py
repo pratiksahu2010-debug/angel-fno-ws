@@ -32,6 +32,7 @@ class Service:
         self.strategy = Strategy(cfg)
         self.ledger = SignalLedger(cfg.ledger_path, cfg.database_url)
         self.db_error: str | None = None
+        self.db_semaphore = asyncio.Semaphore(3)
         self.telegram = telegram or Telegram(cfg.telegram_bot_token, cfg.telegram_chat_id, self.health_text, ledger=self.ledger)
         self.feed = Feed(cfg, self.broker, self.clock, self.cal, self.engine,
                          self.on_candles, self.event, ws_url)
@@ -131,14 +132,15 @@ class Service:
         self.candidate_batches.setdefault(bar, []).append(signal)
 
     async def _db_call(self, method, *args):
-        try:
-            result = await asyncio.to_thread(method, *args)
-            self.db_error = None
-            return result
-        except Exception as exc:
-            self.db_error = f"{type(exc).__name__}: {exc}"
-            log.exception("database operation failed")
-            return None
+        async with self.db_semaphore:
+            try:
+                result = await asyncio.to_thread(method, *args)
+                self.db_error = None
+                return result
+            except Exception as exc:
+                self.db_error = f"{type(exc).__name__}: {exc}"
+                log.exception("database operation failed")
+                return None
 
     async def _persist_evaluation(self, *args):
         await self._db_call(self.ledger.record_evaluation, *args)
