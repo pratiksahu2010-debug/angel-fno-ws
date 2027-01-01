@@ -53,6 +53,10 @@ class SignalLedger:
           UNIQUE(token,candle_start));
         CREATE TABLE IF NOT EXISTS health_events(id INTEGER PRIMARY KEY AUTOINCREMENT,
           occurred_at TEXT NOT NULL,component TEXT NOT NULL,event TEXT NOT NULL,detail TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS trade_history(signal_key TEXT PRIMARY KEY,symbol TEXT NOT NULL,token TEXT NOT NULL,
+          side TEXT NOT NULL,entry DOUBLE PRECISION NOT NULL,initial_stop DOUBLE PRECISION NOT NULL,
+          opened_at TEXT NOT NULL,closed_at TEXT NOT NULL,exit_price DOUBLE PRECISION NOT NULL,
+          reason TEXT NOT NULL,points DOUBLE PRECISION NOT NULL,holding_minutes INTEGER NOT NULL);
         """)
         self.db.execute("UPDATE deliveries SET status='unknown' WHERE status='sending'")
 
@@ -76,6 +80,11 @@ class SignalLedger:
         CREATE TABLE IF NOT EXISTS health_events(id BIGSERIAL PRIMARY KEY,occurred_at TEXT NOT NULL,
           component TEXT NOT NULL,event TEXT NOT NULL,detail TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS health_events_time_idx ON health_events(occurred_at);
+        CREATE TABLE IF NOT EXISTS trade_history(signal_key TEXT PRIMARY KEY,symbol TEXT NOT NULL,token TEXT NOT NULL,
+          side TEXT NOT NULL,entry DOUBLE PRECISION NOT NULL,initial_stop DOUBLE PRECISION NOT NULL,
+          opened_at TEXT NOT NULL,closed_at TEXT NOT NULL,exit_price DOUBLE PRECISION NOT NULL,
+          reason TEXT NOT NULL,points DOUBLE PRECISION NOT NULL,holding_minutes INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS trade_history_closed_idx ON trade_history(closed_at);
         """
         with self.pool.connection() as conn:
             with conn.transaction():
@@ -124,15 +133,21 @@ class SignalLedger:
             cur=conn.execute(sql,(stop,token,side,stop))
             return cur.rowcount == 1
 
-    def close_trade(self, token, body, ttl):
+    def close_trade(self, token, body, ttl, exit_price=None, reason="", closed_at=None, points=0.0, minutes=0):
         with self._conn() as conn:
             with conn.transaction():
                 ph = "%s" if self.pg else "?"
-                row=conn.execute(f"SELECT signal_key FROM active_trades WHERE token={ph}",(token,)).fetchone()
+                row=conn.execute(f"SELECT * FROM active_trades WHERE token={ph}",(token,)).fetchone()
                 if row is None:
                     return None
-                key = row["signal_key"] if self.pg else row["signal_key"]
+                key = row["signal_key"]
                 delivery_key=f"exit:{key}"
+                if exit_price is not None:
+                    history_sql = ("INSERT INTO trade_history VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING" if self.pg else
+                                   "INSERT OR IGNORE INTO trade_history VALUES (?,?,?,?,?,?,?,?,?,?,?,?)")
+                    conn.execute(history_sql,(key,row["symbol"],row["token"],row["side"],row["entry"],row["stop"],
+                        row["opened_at"],closed_at or datetime.now().astimezone().isoformat(),exit_price,
+                        reason,float(points),int(minutes)))
                 conn.execute(f"DELETE FROM active_trades WHERE token={ph}",(token,))
                 created=time.time()
                 sql=("INSERT INTO deliveries(delivery_key,body,created_at,expires_at) VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING" if self.pg else
