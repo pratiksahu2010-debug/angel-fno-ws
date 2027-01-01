@@ -83,4 +83,10 @@ def test_trade_history_and_symbol_evaluation_are_persisted(tmp_path):
     assert len(evaluations) == 1
     assert evaluations[0]["outcome"] == "signal"
     assert evaluations[0]["quality_score"] == 8.2
+    summary = ledger.analytics_summary()
+    assert summary["accepted_signals"] == 1
+    assert summary["closed_trades"] == 1
+    assert summary["wins"] == 1
+    assert summary["win_rate_percent"] == 100.0
+    assert summary["evaluations"] == 1
     ledger.close()
