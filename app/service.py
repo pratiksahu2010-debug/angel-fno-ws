@@ -100,7 +100,7 @@ class Service:
                 f"RSI {x.rsi:.0f} | ADX {x.adx:.0f} | +DI {x.pdi:.0f} -DI {x.mdi:.0f}\n"
                 f"5m candle closed {(bar + BUCKET):%H:%M}\n"
                 f"📊 TradingView: {tradingview_url(c.underlying)}")
-            delivery_key = self.ledger.reserve_entry(s, now, message, 300)
+            delivery_key = self.ledger.reserve_entry(s, now, message, 300, symbol=c.underlying)
             if delivery_key is None:
                 self.stats["signals_duplicate_or_active"] += 1
                 continue
