@@ -11,6 +11,7 @@ from urllib.parse import quote
 
 import ijson
 
+
 def tradingview_url(underlying: str) -> str:
     """Build a TradingView NSE chart URL for a validated underlying ticker."""
     ticker = str(underlying).strip().upper()
