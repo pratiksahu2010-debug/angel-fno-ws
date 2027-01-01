@@ -19,9 +19,19 @@ entry until its gap is filled.
 ## Rules (closed candles only)
 CALL: EMA9>EMA21, close>VWAP, +DI>-DI, RSI 55-72, ADX≥20 and rising, close within 1.2 ATR of EMA9.
 PUT: the mirror image with RSI 28-45. Fires only on the candle where the setup first appears.
+P2 additionally requires the entry candle to:
+- Have a directional real body at least 55% of its full high-low range.
+- Have an opposing wick no larger than 50% of the real body (upper wick for CALL, lower wick for PUT).
+- Close in the directional outer quarter (top 25% for CALL, bottom 25% for PUT).
+Malformed/zero-range candles fail closed and cannot create entries. These filters apply only to the
+new entry candle; they do not alter the candle history, indicators, exit management, or existing
+technical setup transition logic.
+
+P2 defaults are configurable with `ENTRY_MIN_BODY_RATIO`,
+`ENTRY_MAX_OPPOSING_WICK_TO_BODY`, and `ENTRY_CLOSE_POSITION`. Body and close-position thresholds are fractions of range; wick-to-body is a ratio of wick size to real-body size.
 Entries 09:30-14:45, max 5 per candle (highest ADX first).
 
-Exit: stop 1.5 ATR (checked on every tick), trailing 2 ATR, close across EMA21, EMA or DI cross back,
+Exit: hybrid ATR/swing stop (checked on every tick), trailing 2 ATR, close across EMA21, EMA or DI cross back,
 no profit after 60 min, or 15:15. Prices are **futures** prices; choose the option strike yourself.
 
 ## Endpoints and commands

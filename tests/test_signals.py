@@ -5,7 +5,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from app.indicators import Indicators, Snap
 from app.instruments import Contract
 from app.service import Service
-from app.strategy import Signal, Strategy
+from app.strategy import Signal, Strategy, entry_candle_quality
 from app.web import build_app
 
 from .conftest import at, clock_at
@@ -170,3 +170,65 @@ def test_dispatch_caps_and_formats(cfg):
     svc.candidates.append(Signal("0", "CALL", 101.0, 98.0, later))
     svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar + 2  # five entries, one exit, one later entry
+
+
+
+def test_p2_accepts_strong_directional_call_and_put(cfg):
+    call = Snap(at(10, 0), 109, 110, 99, 100, 99, 99, 60, 2, 30, 10, 25, 200, 100)
+    put = Snap(at(10, 0), 100, 111, 99, 100, 99, 99, 40, 2, 10, 30, 25, 200, 110)
+    assert entry_candle_quality(call, "CALL", cfg) is None
+    assert entry_candle_quality(put, "PUT", cfg) is None
+
+
+def test_p2_rejects_weak_body_wrong_direction_and_opposing_wick(cfg):
+    weak = Snap(at(10, 0), 104, 110, 90, 100, 99, 99, 60, 2, 30, 10, 25, 200, 100)
+    wrong_direction = Snap(at(10, 0), 90, 111, 89, 100, 99, 99, 60, 2, 30, 10, 25, 200, 110)
+    opposing_wick = Snap(at(10, 0), 101, 108, 89, 100, 99, 99, 60, 2, 30, 10, 25, 200, 90)
+    assert entry_candle_quality(weak, "CALL", cfg) == "weak_body"
+    assert entry_candle_quality(wrong_direction, "CALL", cfg) == "wrong_direction"
+    assert entry_candle_quality(opposing_wick, "CALL", cfg) == "opposing_wick"
+
+
+def test_p2_rejects_close_not_near_directional_extreme(cfg):
+    call = Snap(at(10, 0), 100, 104, 90, 100, 99, 99, 60, 2, 30, 10, 25, 200, 90)
+    put = Snap(at(10, 0), 94, 104, 90, 100, 99, 99, 40, 2, 10, 30, 25, 200, 104)
+    assert entry_candle_quality(call, "CALL", cfg) == "close_position"
+    assert entry_candle_quality(put, "PUT", cfg) == "close_position"
+
+
+def test_p2_fails_closed_for_invalid_ohlc_and_thresholds(cfg):
+    zero_range = Snap(at(10, 0), 100, 100, 100, 100, 99, 99, 60, 2, 30, 10, 25, 200, 100)
+    missing_open = Snap(at(10, 0), 100, 101, 99, 100, 99, 99, 60, 2, 30, 10, 25, 200)
+    assert entry_candle_quality(zero_range, "CALL", cfg) == "invalid_ohlc"
+    assert entry_candle_quality(missing_open, "CALL", cfg) == "invalid_ohlc"
+    cfg.entry_close_position = 1.2
+    assert entry_candle_quality(missing_open, "CALL", cfg) == "invalid_ohlc"
+    valid = Snap(at(10, 0), 109, 110, 99, 100, 99, 99, 60, 2, 30, 10, 25, 200, 100)
+    assert entry_candle_quality(valid, "CALL", cfg) == "invalid_quality_config"
+
+
+def test_strategy_applies_p2_before_hybrid_stop(cfg, monkeypatch):
+    import app.strategy as strategy_module
+
+    class Series:
+        def __init__(self):
+            self.cur = Snap(at(9, 30), 104, 110, 90, 100, 99, 99, 60, 2, 30, 10, 25, 200, 100)
+            self.prev = Snap(at(9, 25), 100, 101, 99, 100, 99, 99, 60, 2, 30, 10, 24, 199, 99)
+
+        def put(self, items):
+            return True
+
+    cfg.min_bars = 1
+    st = Strategy(cfg)
+    st.series["p2"] = Series()
+    monkeypatch.setattr(strategy_module, "setup",
+                        lambda snap, _cfg: "CALL" if snap.start == at(9, 30) else None)
+    stop_calls = []
+    monkeypatch.setattr(strategy_module, "hybrid_stop",
+                        lambda *args: stop_calls.append(args) or 95.0)
+
+    result = st.add("p2", [(at(9, 30), (100, 110, 90, 104, 100))],
+                    at(9, 35, 10), True)
+    assert result is None
+    assert st.stats["entry_candle_rejected_weak_body"] == 1
+    assert not stop_calls

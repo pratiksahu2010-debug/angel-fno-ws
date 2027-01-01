@@ -145,3 +145,15 @@ def test_config_repr_and_env():
     c = Config.from_env({"ANGEL_TOTP_SECRET": "TOPSECRET", "PORT": "8000", "ADX_MIN": "25"})
     assert c.totp_secret == "TOPSECRET" and c.port == 8000 and c.adx_min == 25
     assert "TOPSECRET" not in repr(c) and "DATABASE_URL" not in c.missing()
+
+
+
+def test_p2_thresholds_load_from_environment():
+    cfg = Config.from_env({
+        "ENTRY_MIN_BODY_RATIO": "0.6",
+        "ENTRY_MAX_OPPOSING_WICK_TO_BODY": "0.4",
+        "ENTRY_CLOSE_POSITION": "0.8",
+    })
+    assert cfg.entry_min_body_ratio == 0.6
+    assert cfg.entry_max_opposing_wick_to_body == 0.4
+    assert cfg.entry_close_position == 0.8
