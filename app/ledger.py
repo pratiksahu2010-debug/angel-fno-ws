@@ -213,6 +213,35 @@ class SignalLedger:
         with self._conn() as conn:
             conn.execute(sql,(occurred_at or datetime.now().astimezone().isoformat(),component,event,detail[:1000]))
 
+    def analytics_summary(self):
+        with self._conn() as conn:
+            signals = conn.execute("SELECT COUNT(*) AS total FROM signals").fetchone()
+            trades = conn.execute("""SELECT COUNT(*) AS total,
+                SUM(CASE WHEN points>0 THEN 1 ELSE 0 END) AS wins,
+                SUM(CASE WHEN points<0 THEN 1 ELSE 0 END) AS losses,
+                AVG(points) AS average_points, SUM(points) AS net_points
+                FROM trade_history""").fetchone()
+            evaluations = conn.execute("""SELECT COUNT(*) AS total,
+                SUM(CASE WHEN outcome='signal' THEN 1 ELSE 0 END) AS signals
+                FROM symbol_evaluations""").fetchone()
+            reasons = conn.execute("""SELECT reason,COUNT(*) AS count FROM symbol_evaluations
+                GROUP BY reason ORDER BY count DESC LIMIT 12""").fetchall()
+        total = int(trades["total"] or 0)
+        wins = int(trades["wins"] or 0)
+        return {
+            "accepted_signals": int(signals["total"] or 0),
+            "closed_trades": total, "wins": wins,
+            "losses": int(trades["losses"] or 0),
+            "win_rate_percent": round(100 * wins / total, 2) if total else None,
+            "average_futures_points": round(float(trades["average_points"]), 2)
+                if trades["average_points"] is not None else None,
+            "net_futures_points": round(float(trades["net_points"]), 2)
+                if trades["net_points"] is not None else 0.0,
+            "evaluations": int(evaluations["total"] or 0),
+            "evaluation_signals": int(evaluations["signals"] or 0),
+            "top_evaluation_reasons": [dict(r) for r in reasons],
+        }
+
     def ping(self):
         with self._conn() as conn:
             conn.execute("SELECT 1").fetchone()
