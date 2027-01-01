@@ -154,7 +154,7 @@ def test_dispatch_caps_and_formats(cfg):
         tok = str(i)
         svc.names[tok] = Contract(f"U{i}", tok, f"U{i}FUT", "NFO", at(10, 0).date(), 1, 0.05)
         svc.queue_candidate(Signal(tok, "CALL", 100.0, 97.0, snap))
-    svc.clock = clock_at(at(11, 0, 3))  # candle close + 2s collection window
+    svc.clock = clock_at(at(11, 0, 3))  # 2s window from first candidate arrival
     svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar and "CALL (CE)" in sent[0]
     assert "RVOL 1.00x (normal)" in sent[0]
