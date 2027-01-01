@@ -225,7 +225,8 @@ class Service:
             self.telegram.send(message, ttl=1800)
             return
         if delivery_key is None:
-            delivery_key = f"exit:{e.token}:{e.side}:{e.entry:.4f}:{e.reason}"
+            self.telegram.send(message, ttl=1800)
+            return
         self.telegram.send(message, ttl=1800, key=delivery_key)
 
     async def candle_loop(self):
