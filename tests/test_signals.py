@@ -171,8 +171,9 @@ def test_dispatch_caps_and_formats(cfg):
     assert "not a confirmed broker fill" in sent[-1]
     # A later candle is a new setup identity and is not blocked after the prior trade closes.
     later = Snap(at(11, 0), 101, 102, 100, 101, 100, 100, 61, 2, 31, 10, 26, 201)
+    svc.clock = clock_at(at(11, 5, 1))
     svc.queue_candidate(Signal("0", "CALL", 101.0, 98.0, later))
-    svc.clock = clock_at(at(11, 5, 3))
+    svc.clock = clock_at(at(11, 5, 4))
     svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar + 2  # five entries, one exit, one later entry
 
@@ -405,7 +406,7 @@ def test_dispatch_waits_two_seconds_and_ranks_all_same_candle_candidates(cfg):
 
     svc.dispatch()
     assert sent == []
-    svc.clock = clock_at(at(11, 0, 3))
+    svc.clock = clock_at(at(11, 0, 4))
     svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar
     assert "U1" in sent[0]
@@ -431,10 +432,11 @@ def test_dispatch_expires_late_candidates_and_keeps_candle_groups_separate(cfg):
 
     next_snap = Snap(at(11, 0), 101, 102, 100, 101, 100, 100, 61, 2, 31, 10, 26, 201)
     svc.names["next"] = Contract("NEXT", "next", "NEXTFUT", "NFO", at(10, 0).date(), 1, 0.05)
+    svc.clock = clock_at(at(11, 5, 1))
     svc.queue_candidate(Signal("next", "CALL", 101.0, 98.0, next_snap, quality_score=8.0))
     svc.dispatch()
     assert sent == []
     assert at(11, 0) in svc.candidate_batches
-    svc.clock = clock_at(at(11, 5, 3))
+    svc.clock = clock_at(at(11, 5, 4))
     svc.dispatch()
     assert len(sent) == 1 and "NEXT" in sent[0]
