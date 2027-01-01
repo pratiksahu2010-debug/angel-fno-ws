@@ -25,7 +25,7 @@ class Telegram:
         if not self.enabled:
             return
         if key and self.ledger:
-            self.ledger.queue_delivery(key, text, ttl)
+            # Entry/exit transactions have already inserted their outbox row atomically.
             return
         if self.queue.full():
             self.queue.get_nowait()
@@ -39,7 +39,7 @@ class Telegram:
 
     async def deliver(self, text: str, deadline: float, key: str | None = None):
         delay = 1.0
-        if key and self.ledger and not self.ledger.mark_sending(key):
+        if key and self.ledger and not await asyncio.to_thread(self.ledger.mark_sending, key):
             return
         while time.time() < deadline:
             try:
@@ -47,7 +47,7 @@ class Telegram:
                 if data.get("ok"):
                     self.error = None
                     if key and self.ledger:
-                        self.ledger.finish_delivery(key, "delivered")
+                        await asyncio.to_thread(self.ledger.finish_delivery, key, "delivered")
                     return
                 self.error = f"send failed HTTP {status}: {data.get('description')}"
                 if status == 429:
@@ -55,7 +55,7 @@ class Telegram:
                     await asyncio.sleep(delay)
                     continue
                 if key and self.ledger:
-                    self.ledger.finish_delivery(key, "failed" if status < 500 else "unknown")
+                    await asyncio.to_thread(self.ledger.finish_delivery, key, "failed" if status < 500 else "unknown")
                 if 400 <= status < 500:
                     break
                 if key:
@@ -63,12 +63,12 @@ class Telegram:
             except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
                 self.error = f"send failed: {type(e).__name__}"
                 if key and self.ledger:
-                    self.ledger.finish_delivery(key, "unknown")
+                    await asyncio.to_thread(self.ledger.finish_delivery, key, "unknown")
                     return  # timeout may mean Telegram accepted the message
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30)
         if key and self.ledger:
-            self.ledger.finish_delivery(key, "expired")
+            await asyncio.to_thread(self.ledger.finish_delivery, key, "expired")
         log.error("message dropped: %s", self.error)
 
     async def sender(self):
@@ -76,7 +76,7 @@ class Telegram:
             try:
                 text, deadline, key = self.queue.get_nowait()
             except asyncio.QueueEmpty:
-                pending = self.ledger.next_delivery() if self.ledger else None
+                pending = await asyncio.to_thread(self.ledger.next_delivery) if self.ledger else None
                 if pending:
                     text, deadline, key = pending["body"], pending["expires_at"], pending["delivery_key"]
                 else:
