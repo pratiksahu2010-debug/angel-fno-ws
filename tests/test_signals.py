@@ -236,11 +236,9 @@ def test_strategy_applies_p2_before_hybrid_stop(cfg, monkeypatch):
 
 
 
+
 def test_p3_relative_volume_classification_and_minimum(cfg):
-    prior = [
-        (at(9, 15) - timedelta(minutes=5 * (20 - i)), (100, 101, 99, 100, 100))
-        for i in range(20)
-    ]
+    prior = [(100, 101, 99, 100, 100) for _ in range(20)]
     for current, expected in (
         (70, "weak"),
         (99, "weak"),
@@ -261,18 +259,15 @@ def test_p3_relative_volume_classification_and_minimum(cfg):
 
 
 def test_p3_increasing_volume_bonus_and_bad_history(cfg):
-    prior = [
-        (at(9, 15) - timedelta(minutes=5 * (20 - i)),
-         (100, 101, 99, 100, 80 if i == 18 else 90 if i == 19 else 100))
-        for i in range(20)
-    ]
+    prior = [(100, 101, 99, 100, 100) for _ in range(18)]
+    prior += [(100, 101, 99, 100, 80), (100, 101, 99, 100, 90)]
     result, rejection = volume_confirmation(prior, 100, cfg)
     assert rejection is None and result.classification == "normal"
     assert result.increasing and result.score == 1
 
     result, rejection = volume_confirmation(prior[-5:], 100, cfg)
     assert result is None and rejection == "insufficient_volume_history"
-    invalid = prior[:-1] + [(prior[-1][0], (100, 101, 99, 100, -1))]
+    invalid = prior[:-1] + [(100, 101, 99, 100, -1)]
     result, rejection = volume_confirmation(invalid, 100, cfg)
     assert result is None and rejection == "invalid_volume"
 
