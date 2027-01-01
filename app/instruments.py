@@ -4,19 +4,19 @@ from __future__ import annotations
 import io
 import re
 from dataclasses import dataclass
-from urllib.parse import quote
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import quote
 
 import ijson
 
 def tradingview_url(underlying: str) -> str:
-    \"\"\"Build a TradingView NSE chart URL for a validated underlying ticker.\"\"\"
+    """Build a TradingView NSE chart URL for a validated underlying ticker."""
     ticker = str(underlying).strip().upper()
-    if not re.fullmatch(r\"[A-Z0-9&.-]+\", ticker):
-        raise ValueError(f\"invalid NSE underlying: {underlying!r}\")
-    return f\"https://www.tradingview.com/chart/?symbol={quote('NSE:' + ticker, safe='')}\"
+    if not re.fullmatch(r"[A-Z0-9&.-]+", ticker):
+        raise ValueError(f"invalid NSE underlying: {underlying!r}")
+    return f"https://www.tradingview.com/chart/?symbol={quote('NSE:' + ticker, safe='')}"
 
 
 MASTER_URL = "https://margincalculator.angelbroking.com/OpenAPI_File/files/OpenAPIScripMaster.json"
