@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from app.indicators import Indicators, Snap
@@ -139,7 +140,8 @@ async def test_history_to_telegram_and_health(cfg):
         assert (await c.get("/health")).status == 200
 
 
-def test_dispatch_caps_and_formats(cfg):
+@pytest.mark.asyncio
+async def test_dispatch_caps_and_formats(cfg):
     sent = []
 
     class Tg:
@@ -155,7 +157,7 @@ def test_dispatch_caps_and_formats(cfg):
         svc.names[tok] = Contract(f"U{i}", tok, f"U{i}FUT", "NFO", at(10, 0).date(), 1, 0.05)
         svc.queue_candidate(Signal(tok, "CALL", 100.0, 97.0, snap))
     svc.clock = clock_at(at(11, 0, 3))  # 2s window from first candidate arrival
-    svc.dispatch()
+    await svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar and "CALL (CE)" in sent[0]
     assert "RVOL 1.00x (normal)" in sent[0]
     assert "https://www.tradingview.com/chart/?symbol=NSE%3AU0" in sent[0]
@@ -163,7 +165,7 @@ def test_dispatch_caps_and_formats(cfg):
     svc.queue_candidate(Signal("0", "CALL", 100.0, 97.0, snap))
     svc.dispatch()
     assert len(sent) == cfg.max_signals_per_bar
-    svc.send_exit(svc.strategy.on_price("0", 96.0, at(11, 1)))
+    await svc._send_exit(svc.strategy.on_price("0", 96.0, at(11, 1)))
     assert "EXIT CALL" in sent[-1]
     assert "Stop trigger: 97.00" in sent[-1]
     assert "Adverse slippage: +1.00 pts" in sent[-1]
@@ -388,7 +390,8 @@ def test_p5_mixed_setup_scores_below_strong_setup_but_remains_valid():
 
 
 
-def test_dispatch_waits_two_seconds_and_ranks_all_same_candle_candidates(cfg):
+@pytest.mark.asyncio
+async def test_dispatch_waits_two_seconds_and_ranks_all_same_candle_candidates(cfg):
     sent = []
 
     class Tg:
@@ -415,7 +418,8 @@ def test_dispatch_waits_two_seconds_and_ranks_all_same_candle_candidates(cfg):
     assert svc.stats["signals_capped"] == 2
 
 
-def test_dispatch_expires_late_candidates_and_keeps_candle_groups_separate(cfg):
+@pytest.mark.asyncio
+async def test_dispatch_expires_late_candidates_and_keeps_candle_groups_separate(cfg):
     sent = []
 
     class Tg:
@@ -452,7 +456,8 @@ def test_dispatch_expires_late_candidates_and_keeps_candle_groups_separate(cfg):
 
 
 
-def test_dispatched_candle_batch_cannot_reopen_with_late_candidate(cfg):
+@pytest.mark.asyncio
+async def test_dispatched_candle_batch_cannot_reopen_with_late_candidate(cfg):
     sent = []
 
     class Tg:
