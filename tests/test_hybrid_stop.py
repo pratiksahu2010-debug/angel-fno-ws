@@ -2,6 +2,7 @@ from app.strategy import hybrid_stop
 
 
 def test_hybrid_call_stop_respects_atr_and_swing(cfg):
+    cfg.max_stop_atr = 10
     prior = [(100, 101, 99, 100, 100) for _ in range(4)]
     prior.append((100, 102, 98, 101, 100))
     stop = hybrid_stop("CALL", 110.0, 2.0, prior, cfg)
@@ -10,6 +11,7 @@ def test_hybrid_call_stop_respects_atr_and_swing(cfg):
 
 
 def test_hybrid_put_stop_respects_atr_and_swing(cfg):
+    cfg.max_stop_atr = 10
     prior = [(100, 101, 99, 100, 100) for _ in range(5)]
     stop = hybrid_stop("PUT", 90.0, 2.0, prior, cfg)
     # ATR boundary = 93; swing boundary = 102.2, so the stop must sit above both.
