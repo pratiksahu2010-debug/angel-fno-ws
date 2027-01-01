@@ -19,6 +19,7 @@ class Snap:
     mdi: float | None
     adx: float | None
     count: int
+    open: float | None = None
 
     @property
     def ready(self) -> bool:
@@ -75,4 +76,4 @@ class Indicators:
                 adx = self.adx.add(100 * abs(pdi - mdi) / (pdi + mdi) if pdi + mdi else 0)
         self.prev = (h, low, c)
         return Snap(start, c, h, low, e9, e21, self.pv / self.vol if self.vol else None,
-                    rsi, atr, pdi, mdi, adx, self.count)
+                    rsi, atr, pdi, mdi, adx, self.count, o)
