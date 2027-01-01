@@ -5,7 +5,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from app.indicators import Indicators, Snap
 from app.instruments import Contract
 from app.service import Service
-from app.strategy import (Signal, Strategy, entry_candle_quality, market_regime,
+from app.strategy import (RegimeAssessment, Signal, Strategy, VolumeAssessment,
+                          entry_candle_quality, market_regime, signal_quality_score,
                           volume_confirmation)
 from app.web import build_app
 
@@ -355,3 +356,29 @@ def test_p4_regime_config_loads_from_environment():
     assert cfg.regime_sideways_ema_gap_atr_max == 0.15
     assert cfg.regime_trending_efficiency_min == 0.35
     assert cfg.regime_trending_ema_gap_atr_min == 0.2
+
+
+def test_p5_quality_score_is_bounded_and_components_total_ten():
+    snap = Snap(at(10, 0), 110, 110, 100, 110, 108, 108, 65, 2,
+                35, 8, 35, 200, 100)
+    volume = VolumeAssessment(2.0, "very_high", True, 4)
+    regime = RegimeAssessment("trending", 1.0, 1.0)
+    score, parts = signal_quality_score(snap, "CALL", 108.0, volume, regime)
+    assert score == 10.0
+    assert sum(parts.values()) == 10.0
+    assert set(parts) == {"trend", "candle", "volume", "regime", "extension", "stop"}
+
+
+def test_p5_mixed_setup_scores_below_strong_setup_but_remains_valid():
+    strong = Snap(at(10, 0), 110, 110, 100, 110, 108, 108, 65, 2,
+                  35, 8, 35, 200, 100)
+    mixed = Snap(at(10, 0), 108, 110, 100, 108, 107, 107, 60, 2,
+                 30, 10, 25, 200, 100)
+    strong_score, _ = signal_quality_score(
+        strong, "CALL", 108.0, VolumeAssessment(2.0, "very_high", True, 4),
+        RegimeAssessment("trending", 1.0, 1.0))
+    mixed_score, _ = signal_quality_score(
+        mixed, "CALL", 106.0, VolumeAssessment(1.0, "normal", False, 0),
+        RegimeAssessment("mixed", 0.25, 0.1))
+    assert 0 <= mixed_score <= 10
+    assert strong_score > mixed_score
