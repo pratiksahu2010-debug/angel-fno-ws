@@ -51,6 +51,7 @@ no profit after 60 min, or 15:15. Prices are **futures** prices; choose the opti
 ## Endpoints and commands
 - `/ping`: HTTP 204, empty; no Telegram reply.
 - `/health`: `{"ok": true}` or `{"errors": [...]}` (HTTP and Telegram command).
+- `/symbols`: per-underlying live coverage for all 100 configured symbols, including contract mapping, subscription, history warm-up, recent ticks, evaluation count, and the last finalized 5-minute candle evaluated. `evaluated` means the strategy processed that symbol's finalized candle; it does not mean a trade signal was found. During market hours, unresolved, missing/stale feed, warming, or delayed evaluation states are shown separately. Outside market hours symbols report `market_closed`.
 - A problem lasting 3 minutes is pushed to Telegram, and again when it clears.
 
 ## Signal and delivery deduplication
